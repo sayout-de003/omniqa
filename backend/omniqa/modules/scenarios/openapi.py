@@ -1,0 +1,316 @@
+"""Scenarios from an OpenAPI 3 document. What the document states is a `specified` oracle."""
+
+import re
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
+
+from omniqa_contracts.enums import Severity as S
+from omniqa_contracts.enums import TestCategory as T
+from omniqa_contracts.scenario import Extract, ScenarioSpec, Step
+
+from ..knowledge_graph.paths import area, is_admin
+from .build import UNIQUE, check, no_5xx, request, slug, spec
+
+if TYPE_CHECKING:
+    from .generators import Facts
+
+METHODS = ("get", "post", "put", "patch", "delete")
+_PAGING = re.compile(r"^(page|limit|offset|per_page|page_size|size|skip|take|cursor)$", re.I)
+_SORT = re.compile(r"^(sort|order|order_by|sort_by|ordering)$", re.I)
+
+
+class Doc:
+    def __init__(self, raw: dict[str, Any]):
+        self.raw = raw
+        server = next((x.get("url", "") for x in raw.get("servers") or [] if isinstance(x, dict)), "")
+        self.prefix = urlsplit(server).path.rstrip("/")
+
+    def deref(self, node: Any) -> Any:
+        for _ in range(10):
+            if not isinstance(node, dict) or "$ref" not in node:
+                return node
+            target: Any = self.raw
+            for part in str(node["$ref"]).removeprefix("#/").split("/"):
+                target = target.get(part.replace("~1", "/").replace("~0", "~"), {}) if isinstance(target, dict) else {}
+            node = target
+        return {}
+
+    def inline(self, node: Any, depth: int = 0) -> Any:
+        """A self-contained schema for the worker. Recursion ends in `{}`, which accepts anything."""
+        node = self.deref(node)
+        if depth > 6 or not isinstance(node, dict):
+            return node if not isinstance(node, dict) else {}
+        out = {}
+        for k, v in node.items():
+            if k == "properties" and isinstance(v, dict):
+                out[k] = {n: self.inline(x, depth + 1) for n, x in v.items()}
+            elif k in ("items", "additionalProperties", "not") and isinstance(v, dict):
+                out[k] = self.inline(v, depth + 1)
+            elif k in ("allOf", "anyOf", "oneOf") and isinstance(v, list):
+                out[k] = [self.inline(x, depth + 1) for x in v]
+            elif k in ("type", "required", "enum", "const", "additionalProperties", "minimum", "maximum", "minLength", "maxLength",
+                       "pattern", "format", "nullable", "exclusiveMinimum", "exclusiveMaximum", "minItems", "maxItems"):
+                out[k] = v
+        if out.pop("nullable", False):  # OpenAPI 3.0 form of a null type
+            return {"anyOf": [out, {"type": "null"}]}
+        return out
+
+    def example(self, schema: Any, name: str = "", depth: int = 0) -> Any:
+        s = self.deref(schema)
+        if not isinstance(s, dict) or depth > 6:
+            return None
+        for k in ("example", "default", "const"):
+            if s.get(k) is not None and not isinstance(s[k], str):
+                return s[k]
+        if s.get("enum"):
+            return s["enum"][0]
+        if s.get("allOf"):
+            merged: dict[str, Any] = {}
+            for part in s["allOf"]:
+                v = self.example(part, name, depth + 1)
+                if not isinstance(v, dict):
+                    return v
+                merged |= v
+            return merged
+        for k in ("oneOf", "anyOf"):
+            if s.get(k):
+                real = [x for x in s[k] if self.deref(x).get("type") != "null"]
+                return self.example(real[0], name, depth + 1) if real else None
+        kind = s.get("type")
+        if isinstance(kind, list):
+            kind = next((x for x in kind if x != "null"), None)
+        if kind == "object" or "properties" in s:
+            need = set(s.get("required") or [])
+            return {n: self.example(p, n, depth + 1) for n, p in (s.get("properties") or {}).items()
+                    if n in need or (self.deref(p).get("type") in ("string", "integer", "number") and not self.deref(p).get("readOnly"))}
+        if kind == "array":
+            return [self.example(s.get("items") or {}, name, depth + 1)] if s.get("minItems") else []
+        if kind in ("integer", "number"):
+            lo = s.get("minimum", 1)
+            if isinstance(s.get("exclusiveMinimum"), (int, float)) and not isinstance(s.get("exclusiveMinimum"), bool):
+                lo = s["exclusiveMinimum"] + 1
+            return min(max(lo, 1), s.get("maximum", float("inf")))
+        if kind == "boolean":
+            return False
+        return self._string(s, name)
+
+    @staticmethod
+    def _string(s: dict[str, Any], name: str) -> str:
+        fixed = {"email": f"omniqa-{UNIQUE}@example.com", "date": "2027-03-15", "date-time": "2027-03-15T10:00:00Z",
+                 "uuid": "00000000-0000-4000-8000-000000000001", "uri": "https://example.com/", "password": f"Omniqa-9!{UNIQUE}"}
+        if s.get("format") in fixed:
+            return fixed[s["format"]]
+        if "email" in name.lower():
+            return fixed["email"]
+        if "password" in name.lower():
+            return fixed["password"]
+        return UNIQUE if s.get("maxLength", 99) < 24 else f"Omniqa {UNIQUE}"
+
+
+class Op:
+    def __init__(self, doc: Doc, method: str, path: str, item: dict[str, Any], raw: dict[str, Any]):
+        self.doc, self.method, self.path = doc, method.upper(), path
+        self.url = doc.prefix + path
+        self.params = [p for p in map(doc.deref, [*(item.get("parameters") or []), *(raw.get("parameters") or [])]) if isinstance(p, dict)]
+        security = raw.get("security", doc.raw.get("security")) or []
+        self.secured = bool(security) and {} not in security
+        body = doc.deref(raw.get("requestBody") or {})
+        self.body = ((body.get("content") or {}).get("application/json") or {}).get("schema")
+        self.other_body = bool(body.get("content")) and self.body is None
+        self.responses = raw.get("responses") or {}
+        self.name = f"{self.method} {path}"
+
+    def ok(self) -> tuple[list[int], dict[str, Any] | None]:
+        codes = [int(c) for c in map(str, self.responses) if c.isdigit() and 200 <= int(c) < 300]
+        schema = None
+        if codes:
+            r = self.doc.deref(self.responses.get(str(codes[0]), self.responses.get(codes[0]))) or {}
+            schema = ((r.get("content") or {}).get("application/json") or {}).get("schema")
+        return codes, schema
+
+    def query(self) -> dict[str, str]:
+        return {p["name"]: str(self.doc.example(p.get("schema") or {}, p["name"])) for p in self.params
+                if p.get("in") == "query" and p.get("required")}
+
+    @property
+    def plain(self) -> bool:
+        """Can be called without knowing the id of a record."""
+        return "{" not in self.path and not any(p.get("in") == "header" and p.get("required") for p in self.params)
+
+
+def openapi_scenarios(f: "Facts") -> Iterator[ScenarioSpec]:
+    raw = f.bundle.openapi
+    if not isinstance(raw, dict) or not isinstance(raw.get("paths"), dict):
+        return
+    doc = Doc(raw)
+    ops = [Op(doc, m, path, item, item[m]) for path, item in raw["paths"].items() if isinstance(item, dict)
+           for m in METHODS if isinstance(item.get(m), dict)]
+    ordinary = [r for r in f.roles if r not in f.admins]
+    for op in ops:
+        role = next(iter(f.admins), None) if is_admin(op.path) else next(iter(ordinary or f.roles), None)
+        if op.secured and role is None:
+            continue
+        yield from _operation(op, role if op.secured else None, ordinary)
+    by_name = {o.name: o for o in ops}
+    for op in ops:
+        if op.method == "POST" and op.body and op.plain:
+            yield from _lifecycle(op, by_name, f, ordinary)
+
+
+def _operation(op: Op, role: str | None, ordinary: list[str]) -> Iterator[ScenarioSpec]:
+    common: dict[str, Any] = {"adapter": "api", "feature_key": area(op.path)[0]}
+    writes = op.method != "GET"
+    url = re.sub(r"\{[^}]+\}", "999999999", op.url)  # an id that should not exist, so no real record is touched
+    body = op.doc.example(op.body) if op.body else None
+    send = {"query": op.query(), "json_body": body}
+    key = f"api.{op.name}"
+
+    if op.secured:
+        yield spec(f"{key}.anonymous", f"{op.name} refuses a request without credentials", T.AUTHORIZATION,
+                   [request(op.method, url, "Send it without credentials", no_5xx(), check(
+                       "http_status", "The API description requires authentication", "specified", S.CRITICAL if writes else S.HIGH,
+                       one_of=[401, 403] if op.plain else [401, 403, 404]), **send)],
+                   priority=1, risk=S.HIGH, mutates_state=writes, **common)
+        yield spec(f"{key}.bad_token", f"{op.name} refuses a malformed token", T.AUTHORIZATION,
+                   [request(op.method, url, "Send a malformed token", no_5xx(), check(
+                       "http_status", "The token is refused", "specified", S.HIGH, one_of=[401, 403] if op.plain else [401, 403, 404]),
+                       headers={"Authorization": "Bearer not-a-real-token"}, **send)],
+                   priority=2, risk=S.HIGH, mutates_state=writes, **common)
+        if is_admin(op.path):
+            for other in ordinary[:1]:
+                yield spec(f"{key}.{slug(other)}", f"{op.name} refuses {other}", T.AUTHORIZATION,
+                           [request(op.method, url, f"Send it as {other}", check("http_status", "Access is refused", severity=S.CRITICAL,
+                                    one_of=[401, 403, 404]), auth_role=other, **send)],
+                           priority=1, risk=S.CRITICAL, user_role=other, mutates_state=writes, **common)
+    common |= {"user_role": role}
+
+    if op.method == "GET" and op.plain:
+        codes, schema = op.ok()
+        checks = [no_5xx()]
+        if codes:
+            checks.append(check("http_status", "The documented status is returned", "specified", S.HIGH, one_of=codes))
+        if schema:
+            checks.append(check("json_schema", "The response matches the documented schema", "specified", S.MEDIUM, json_schema=op.doc.inline(schema)))
+        yield spec(f"{key}.contract", f"{op.name} answers as documented", T.API,
+                   [request("GET", op.url, "Send a valid request", *checks, query=op.query(), auth_role=role)], priority=1, risk=S.HIGH, **common)
+        yield from _query_cases(op, role, key, common)
+    if "{" in op.path and op.method == "GET":
+        yield spec(f"{key}.unknown_id", f"{op.name} reports a record that does not exist", T.NEGATIVE,
+                   [request("GET", url, "Ask for an unknown id", no_5xx(), check(
+                       "http_status", "A 4xx status is returned", severity=S.MEDIUM, one_of=[400, 403, 404, 410, 422]), auth_role=role)], **common)
+    if op.body and op.plain:
+        yield from _body_cases(op, body, role, key, common)
+
+
+def _query_cases(op: Op, role: str | None, key: str, common: dict[str, Any]) -> Iterator[ScenarioSpec]:
+    steps = []
+    for p in op.params:
+        if p.get("in") != "query":
+            continue
+        values = ["-1", "0", "999999999", "abc"] if _PAGING.match(p["name"]) else ["no_such_field", "'"] if _SORT.match(p["name"]) else ["'", "🚀"]
+        for v in values:
+            steps.append(request("GET", op.url, f"{p['name']} = {v}", no_5xx(), query=op.query() | {p["name"]: v}, auth_role=role))
+    if steps:
+        yield spec(f"{key}.query_values", f"{op.name} handles unusual query values", T.BOUNDARY, steps[:20], priority=2, risk=S.HIGH, **common)
+
+
+def _body_cases(op: Op, body: Any, role: str | None, key: str, common: dict[str, Any]) -> Iterator[ScenarioSpec]:
+    if not isinstance(body, dict):
+        return
+    schema = op.doc.deref(op.body)
+    props = {n: op.doc.deref(p) for n, p in (op.doc.inline(schema).get("properties") or {}).items()}
+    cases: list[tuple[str, str, Any, S]] = []
+    for name in schema.get("required") or []:
+        cases.append((f"missing_{name}", f"without {name}", {k: v for k, v in body.items() if k != name}, S.MEDIUM))
+    for name, p in props.items():
+        kind = p.get("type")
+        if kind in ("integer", "number"):
+            cases.append((f"type_{name}", f"with text in {name}", body | {name: "not a number"}, S.MEDIUM))
+            if isinstance(p.get("minimum"), (int, float)):
+                cases.append((f"min_{name}", f"with {name} below its minimum", body | {name: p["minimum"] - 1}, S.MEDIUM))
+            if isinstance(p.get("maximum"), (int, float)):
+                cases.append((f"max_{name}", f"with {name} above its maximum", body | {name: p["maximum"] + 1}, S.MEDIUM))
+        elif kind == "string":
+            if p.get("maxLength") and p["maxLength"] <= 5000:
+                cases.append((f"long_{name}", f"with {name} above its length limit", body | {name: "L" * (p["maxLength"] + 1)}, S.LOW))
+            if p.get("minLength"):
+                cases.append((f"short_{name}", f"with {name} below its minimum length", body | {name: "x" * (p["minLength"] - 1)}, S.MEDIUM))
+            if p.get("enum"):
+                cases.append((f"enum_{name}", f"with an unknown value in {name}", body | {name: "omniqa-unknown"}, S.MEDIUM))
+            elif p.get("format") == "email":
+                cases.append((f"email_{name}", f"with an invalid email in {name}", body | {name: "not-an-email"}, S.MEDIUM))
+    shared = {**common, "mutates_state": True}
+    for case, title, payload, severity in cases[:25]:
+        yield spec(f"{key}.{case}", f"{op.name} rejects a body {title}", T.NEGATIVE,
+                   [request(op.method, op.url, "Send the invalid body", no_5xx(), check(
+                       "http_status", "The API description does not allow this body", "specified", severity, one_of=[400, 409, 413, 415, 422]),
+                       json_body=payload, auth_role=role)], **shared)
+    yield spec(f"{key}.malformed", f"{op.name} rejects malformed JSON", T.NEGATIVE,
+               [request(op.method, op.url, "Send broken JSON", no_5xx(), check("http_status", "A 4xx status is returned", severity=S.LOW, one_of=[400, 415, 422]),
+                        raw_body='{"broken": ', headers={"Content-Type": "application/json"}, auth_role=role)], **shared)
+    numeric = [n for n, p in props.items() if p.get("type") in ("integer", "number") and "minimum" not in p and "exclusiveMinimum" not in p
+               and re.search(r"price|quantity|qty|amount|stock|cost", n, re.I)]
+    for name in numeric:
+        yield spec(f"{key}.negative_{name}", f"{op.name} rejects a negative {name}", T.BOUNDARY,
+                   [request(op.method, op.url, f"Send {name} = -1", no_5xx(), check("http_status", "The value is rejected", severity=S.HIGH, one_of=[400, 409, 422]),
+                            json_body=body | {name: -1}, auth_role=role)], priority=2, risk=S.HIGH, **shared)
+    yield spec(f"{key}.concurrent", f"{op.name} handles simultaneous requests", T.RELIABILITY,
+               [request(op.method, op.url, "Send five requests at once", no_5xx(), json_body=body, auth_role=role, repeat=5, concurrent=True)],
+               priority=3, risk=S.HIGH, **shared)
+
+
+def _id_field(schema: dict[str, Any]) -> str | None:
+    props = schema.get("properties") or {}
+    return "id" if "id" in props else next((n for n in props if n.endswith(("_id", "Id", "uuid"))), None)
+
+
+def _lifecycle(create: Op, ops: dict[str, Op], f: "Facts", ordinary: list[str]) -> Iterator[ScenarioSpec]:
+    """Create, read, change and delete one record that belongs to the scenario."""
+    codes, schema = create.ok()
+    body = create.doc.example(create.body)
+    id_field = _id_field(create.doc.inline(schema)) if schema else None
+    item = next((o.path for o in ops.values() if o.method == "GET" and re.fullmatch(re.escape(create.path.rstrip("/")) + r"/\{[^}]+\}", o.path)), None)
+    if not id_field or not item or not isinstance(body, dict):
+        return
+    role = (next(iter(f.admins), None) if is_admin(create.path) else next(iter(ordinary or f.roles), None)) if create.secured else None
+    if create.secured and role is None:
+        return
+    url = re.sub(r"\{[^}]+\}", "{{vars.id}}", create.doc.prefix + item)
+    common: dict[str, Any] = {"adapter": "api", "feature_key": area(create.path)[0], "user_role": role, "mutates_state": True, "priority": 1, "risk": S.HIGH}
+    key, name = f"api.{create.path}", area(create.path)[1]
+    made = [request("POST", create.url, "Create a record", no_5xx(S.CRITICAL), check(
+                "http_status", "The record is created", "specified", S.CRITICAL, one_of=codes or [200, 201]), json_body=body, auth_role=role),
+            Step(title="Keep its id", do=Extract(var="id", source="json", expression=id_field))]
+    delete = ops.get(f"DELETE {item}")
+    clean = [request("DELETE", url, "Remove the record", auth_role=role)] if delete else []
+    returned = set(create.doc.inline(ops[f"GET {item}"].ok()[1] or {}).get("properties") or {})
+    same = [check("json_path", f"{k} has the saved value", severity=S.HIGH, expression=k, op="eq", value=v)
+            for k, v in body.items() if k in returned and isinstance(v, (str, int, float)) and not isinstance(v, bool) and "password" not in k.lower()]
+    found = check("http_status", "The record is returned", "specified", S.HIGH, one_of=[200])
+    yield spec(f"{key}.create_read", f"{name} API: a new record can be read back unchanged", T.DATA_INTEGRITY,
+               [*made, request("GET", url, "Read it", found, *same, auth_role=role)], cleanup=clean, **common)
+    change = ops.get(f"PATCH {item}") or ops.get(f"PUT {item}")
+    if change and change.body:
+        new = change.doc.example(change.body)
+        text = next((k for k, v in new.items() if isinstance(v, str) and k in returned and UNIQUE in v and "@" not in v), None) if isinstance(new, dict) else None
+        if text:
+            new[text] = f"{UNIQUE}x"
+            yield spec(f"{key}.update", f"{name} API: a change is saved", T.DATA_INTEGRITY,
+                       [*made, request(change.method, url, f"Change {text}", no_5xx(S.CRITICAL), json_body=new, auth_role=role),
+                        request("GET", url, "Read it", check("json_path", f"{text} has the new value", severity=S.HIGH, expression=text, op="eq", value=new[text]),
+                                auth_role=role)], cleanup=clean, **common)
+    if delete:
+        yield spec(f"{key}.delete", f"{name} API: a deleted record is gone", T.DATA_INTEGRITY,
+                   [*made, request("DELETE", url, "Delete it", no_5xx(S.CRITICAL), check("http_status", "The delete succeeds", "specified", S.HIGH, op="lt", number=300), auth_role=role),
+                    request("GET", url, "Read it again", check("http_status", "The record is gone", severity=S.HIGH, one_of=[404, 410]), auth_role=role)], **common)
+    others = [r for r in ordinary if r != role]
+    if create.secured and others and re.search(r"order|profile|account|invoice|message|payment|address|document|ticket|note", create.path, re.I):
+        yield spec(f"{key}.other_user", f"{name} API: another user cannot read the record", T.AUTHORIZATION,
+                   [*made, request("GET", url, f"Read it as {others[0]}", check("http_status", "Access is refused", severity=S.CRITICAL, one_of=[401, 403, 404]),
+                                   auth_role=others[0])], cleanup=clean, **{**common, "risk": S.CRITICAL})
+    unique = [k for k in body if re.search(r"email|username|sku|slug", k, re.I)]
+    if unique:
+        yield spec(f"{key}.duplicate", f"{name} API: a duplicate {unique[0]} is rejected", T.DATA_INTEGRITY,
+                   [*made, request("POST", create.url, "Create the same record again", no_5xx(), check(
+                       "http_status", "The duplicate is rejected", severity=S.HIGH, one_of=[400, 409, 422]), json_body=body, auth_role=role)], cleanup=clean, **common)

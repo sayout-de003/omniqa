@@ -1,0 +1,60 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-control: var(--control);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-tint: var(--tint);
+  --color-good: var(--good);
+  --color-bad: var(--bad);
+  --color-warn: var(--warn);
+  --color-info: var(--info);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+}
+
+/* Text tokens (good, bad, warn, info) are at least 4.5:1 on panel and bg; --control borders are at least 3:1.
+   The mark-* fills are for charts only and always come with a text label. */
+:root {
+  color-scheme: light;
+  --bg: #f4f6f6; --panel: #ffffff; --raised: #eef1f1; --line: #dbe1e1; --control: #7f8b8b;
+  --ink: #162020; --muted: #556363; --accent: #0f6b66; --on-accent: #ffffff; --tint: #dff0ee;
+  --good: #14692a; --bad: #b3261e; --warn: #875000; --info: #23579b;
+  --mark-good: #0aac23; --mark-bad: #dc3c3d; --mark-warn: #fbb315; --mark-none: #9aa5a5;
+  --add: #e3f5e6; --del: #fce8e7;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #101616; --panel: #182020; --raised: #212b2b; --line: #2e3a3a; --control: #788787;
+    --ink: #e8eeee; --muted: #a0aeae; --accent: #63cbc2; --on-accent: #082523; --tint: #1b3a38;
+    --good: #6fd384; --bad: #ff938b; --warn: #f0b757; --info: #8fbcf5; --mark-none: #6b7878;
+    --add: #17351f; --del: #42201f;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #101616; --panel: #182020; --raised: #212b2b; --line: #2e3a3a; --control: #788787;
+  --ink: #e8eeee; --muted: #a0aeae; --accent: #63cbc2; --on-accent: #082523; --tint: #1b3a38;
+  --good: #6fd384; --bad: #ff938b; --warn: #f0b757; --info: #8fbcf5; --mark-none: #6b7878;
+  --add: #17351f; --del: #42201f;
+}
+
+@layer base {
+  body { @apply bg-bg text-ink font-sans text-sm leading-normal antialiased; }
+  h1, h2, h3 { text-wrap: balance; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button:not(:disabled), [role="button"] { cursor: pointer; }
+  dialog::backdrop { background: rgb(0 0 0 / 0.5); }
+  /* 16px stops iOS from zooming into a focused field. */
+  @media (pointer: coarse) { input, select, textarea { font-size: 16px !important; } }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
