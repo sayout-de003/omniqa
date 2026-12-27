@@ -53,7 +53,8 @@ class Graph:
         row.evidence_id = self.evidence_id or row.evidence_id
         row.last_observed_at = self.now
 
-    def node(self, kind: str, key: str, label: str, origin: str, confidence: str, status: str, **data: Any) -> GraphNode:
+    def node(self, kind: str, key: str, label: str, origin: str, confidence: str, status: str, /, **data: Any) -> GraphNode:
+        """The names are positional so that `data` may use them too: a page has an HTTP `status`."""
         key = key[:500]
         row = self.nodes.get((kind, key))
         if row is None:

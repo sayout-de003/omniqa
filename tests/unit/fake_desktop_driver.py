@@ -13,15 +13,16 @@ controls = [
     {"id": "7", "role": "button", "name": "Twin", "enabled": True, "focused": False},
     {"id": "8", "role": "textbox", "name": "PIN", "enabled": True, "focused": False, "secure": True},
     {"id": "9", "role": "button", "name": "Hang", "enabled": True, "focused": False},
+    {"id": "10", "role": "button", "name": "Crash soon", "enabled": True, "focused": False},
 ]
 for i, c in enumerate(controls):
     c.update(x=0, y=20 * i, width=100, height=18)
-apps, stopped, truncated = [], None, "--truncated" in sys.argv
+apps, stopped, truncated, dying = [], None, "--truncated" in sys.argv, 0
 log = open(sys.argv[1], "a")  # noqa: SIM115
 
 
 def handle(op, r):
-    global stopped
+    global stopped, dying
     if op == "stop":
         stopped = r.get("reason")
         return {}
@@ -41,6 +42,8 @@ def handle(op, r):
             controls[3]["name"] = "Hello " + controls[0]["value"]
         if target["name"] == "Crash":
             apps[0].update(crashed=True, exit_code=3)
+        if target["name"] == "Crash soon":
+            dying = 3  # status calls until the process is gone
         if target["name"] == "Hang":
             return None
     if op == "snapshot":
@@ -49,6 +52,10 @@ def handle(op, r):
     if op == "capture":
         return {"png": "iVBORw0KGgo="}
     if op == "status":
+        if dying:
+            dying -= 1
+            if not dying:
+                apps[0].update(crashed=True, signal="SIGABRT")
         return {"stopped": stopped, "apps": apps}
     return {}
 

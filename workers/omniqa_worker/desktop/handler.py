@@ -29,6 +29,7 @@ _CLASS = {
     "permission": Failure.INFRASTRUCTURE_FAILURE, "helper_failed": Failure.INFRASTRUCTURE_FAILURE,
     "app_crashed": Failure.APPLICATION_FAILURE,
 }  # every other code, such as not_found, stale or obscured, is a test_defect
+CRASH_WATCH_SECONDS = 2.0
 _FATAL = {"not_allowed", "stopped", "human_override", "permission", "helper_failed", "app_crashed", "app_exited"}
 _ALIASES = {"switch": {"switch", "checkbox", "button"}, "checkbox": {"checkbox", "switch"},
             "searchbox": {"searchbox", "textbox"}, "option": {"listitem", "menuitem"}, "treeitem": {"listitem"},
@@ -261,6 +262,24 @@ def _policy_problem(ctx) -> str | None:
     return None
 
 
+def _crash(s: Session) -> DriverError | None:
+    crashed = next((a for a in s.driver.call("status")["apps"] if a["crashed"]), None)
+    return crashed and DriverError("app_crashed", f"{crashed['app']} ended "
+                                   f"({crashed['signal'] or 'exit code ' + str(crashed['exit_code'])}).")
+
+
+def _late_crash(s: Session, result: ScenarioResult) -> DriverError | None:
+    """An app needs a moment to die. The next step notices that; after the last step only this does."""
+    until = time.monotonic() + CRASH_WATCH_SECONDS
+    while not (crash := _crash(s)):
+        if time.monotonic() >= until:
+            return None
+        time.sleep(0.1)
+    if ran := [x for x in result.steps if x.status != Status.SKIPPED]:
+        ran[-1].status, ran[-1].error = Status.FAILED, s.safe(str(crash))
+    return crash
+
+
 def _run_steps(s: Session, steps: list[Step], result: ScenarioResult) -> DriverError | None:
     """Returns the error that ended the scenario early."""
     for index, step in enumerate(steps):
@@ -278,9 +297,8 @@ def _run_steps(s: Session, steps: list[Step], result: ScenarioResult) -> DriverE
             elif any(c.passed is None for c in checks):
                 outcome.status = Status.BLOCKED
             # An app that has just crashed can still have answered.
-            if crashed := next((a for a in s.driver.call("status")["apps"] if a["crashed"]), None):
-                raise DriverError("app_crashed", f"{crashed['app']} ended "
-                                  f"({crashed['signal'] or 'exit code ' + str(crashed['exit_code'])}).")
+            if crash := _crash(s):
+                raise crash
         except DriverError as e:
             error = e
             outcome.error = s.safe(str(e))
@@ -334,6 +352,8 @@ def execute_scenario(ctx, make_driver=DesktopDriver) -> dict:
         session = Session(ctx, driver)
         driver.call("init", allowed_apps=ctx.policy.allowed_apps)
         error = _run_steps(session, spec.steps, result)
+        if error is None or error.code not in _FATAL:
+            error = _late_crash(session, result) or error
         _conclude(result, error)
         if spec.cleanup and (error is None or error.code not in _FATAL):
             cleanup = ScenarioResult(status=Status.PASSED)

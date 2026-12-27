@@ -46,6 +46,7 @@ class Context:
 def quick(monkeypatch):
     monkeypatch.setattr(handler, "ASSERT_SECONDS", 0.1)
     monkeypatch.setattr(handler, "FIND_SECONDS", 0.1)
+    monkeypatch.setattr(handler, "CRASH_WATCH_SECONDS", 0.5)
 
 
 def step(action, *assertions, **do):
@@ -86,6 +87,12 @@ def test_a_crash_fails_even_without_assertions(tmp_path):
     result = Context(tmp_path, [LAUNCH, step("click", target=button("Crash")), step("press", key="Enter")]).run()
     assert (result.status, result.failure_classification) == ("failed", "application_failure")
     assert "exit code 3" in result.summary and result.steps[2].status == "skipped"
+
+
+def test_a_crash_shortly_after_the_last_step_fails(tmp_path):
+    result = Context(tmp_path, [LAUNCH, step("click", target=button("Crash soon"))]).run()
+    assert (result.status, result.failure_classification) == ("failed", "application_failure")
+    assert "SIGABRT" in result.summary and result.steps[1].status == "failed"
 
 
 @pytest.mark.parametrize(("steps", "failure"), [
