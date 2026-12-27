@@ -97,7 +97,7 @@ print("env", sorted(k for k in os.environ if "OMNIQA" in k or "TOKEN" in k))
             v = box.volume(IMAGE, {"x": ""}, folder="src")
             code, _ = box.run(IMAGE, ["sleep", "600"], mounts={v: "/work"}, cwd="/work", env={}, network="none", timeout=3)
             assert code is None
-            fork = "import os\ntry:\n    for _ in range(500):\n        if os.fork() == 0:\n            import time; time.sleep(5); os._exit(0)\nexcept OSError:\n    print('limited')\n    os._exit(0)"
+            fork = "import os\ntry:\n    for _ in range(500):\n        if os.fork() == 0:\n            import time; time.sleep(5); os._exit(0)\nexcept OSError:\n    print('limited', flush=True)\n    os._exit(0)"
             _, out = box.run(IMAGE, ["python", "-c", fork], mounts={v: "/work"}, cwd="/work", env={}, network="none", timeout=60)
             assert "limited" in out
         left = box._cli("ps", "-a", "-q", "--filter", f"name={box.id}").stdout

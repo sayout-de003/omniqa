@@ -136,10 +136,12 @@ class BrowserRunner(ScenarioRunner):
             page.wait_for_timeout(40)
 
     def prepare(self) -> None:
-        """A role signs in first, unless the scenario does that itself or tests the login form."""
+        """A role signs in first, unless the scenario does that itself or tests the login form. Signing out later
+        on does not count: that scenario still starts signed in."""
         spec = self.spec
+        own = isinstance(spec.steps[0].do, Login) or any(isinstance(x.do, Login) and x.do.role for x in spec.steps)
         types_account = "{{account." in spec.model_dump_json().replace("{{ ", "{{")
-        if spec.user_role and not types_account and not any(isinstance(x.do, Login) for x in spec.steps):
+        if spec.user_role and not types_account and not own:
             self._login(spec.user_role)
 
     def _login(self, role: str | None) -> None:

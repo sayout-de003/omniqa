@@ -195,8 +195,8 @@ class Auditor:
 
 
 def compare_images(before: bytes, after: bytes) -> tuple[float, list[list[int]], bytes]:
-    """(changed share, changed boxes, picture with the changes in red). Single-pixel noise from font smoothing
-    is removed first."""
+    """(changed share, changed boxes, picture with the changes in red). Isolated pixels, which font smoothing
+    causes, are ignored."""
     a, b = (Image.open(io.BytesIO(x)).convert("RGB") for x in (before, after))
     size = (max(a.width, b.width), max(a.height, b.height))
     pads = [Image.new("RGB", size, "white") for _ in range(2)]
@@ -204,7 +204,10 @@ def compare_images(before: bytes, after: bytes) -> tuple[float, list[list[int]],
     pads[1].paste(b)
     channels = ImageChops.difference(*pads).split()
     strongest = ImageChops.lighter(ImageChops.lighter(channels[0], channels[1]), channels[2])
-    mask = strongest.point(lambda v: 255 if v > 32 else 0).filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(3))
+    changed = strongest.point(lambda v: 255 if v > 32 else 0)
+    # Keep a pixel when at least 3 of the 9 around it changed. Eroding instead would erase thin text strokes.
+    crowded = changed.filter(ImageFilter.Kernel((3, 3), [1] * 9, scale=9)).point(lambda v: 255 if v >= 84 else 0)
+    mask = ImageChops.darker(changed, crowded)
     share = mask.histogram()[255] / (size[0] * size[1])
     step, boxes = 100, []
     for top in range(0, size[1], step):

@@ -14,8 +14,9 @@ const number = (label: string): FieldDef => ({ key: "number", label, kind: "numb
 export const ACTIONS: Record<string, Def> = {
   navigate: { label: "Open a page", fields: [{ key: "url", label: "Address or path", kind: "text", required: true, initial: "/" }] },
   click: { label: "Click", target: "required", fields: [{ key: "count", label: "Times", kind: "number", initial: 1 }] },
-  fill: { label: "Fill in", target: "required", fields: [value()] },
-  select: { label: "Choose an option", target: "required", fields: [value("Option")] },
+  // Empty is a real value here: clearing a field, or choosing the blank option.
+  fill: { label: "Fill in", target: "required", fields: [{ ...value(), required: false }] },
+  select: { label: "Choose an option", target: "required", fields: [{ ...value("Option"), required: false }] },
   set_checked: { label: "Check or uncheck", target: "required", fields: [{ key: "checked", label: "Checked", kind: "bool", initial: true }] },
   press: { label: "Press a key", target: "optional", fields: [{ key: "key", label: "Key", kind: "text", required: true, initial: "Enter" }] },
   upload: { label: "Upload a file", target: "required", fields: [{ key: "filename", label: "File name", kind: "text", required: true, initial: "file.txt" }, { key: "content", label: "Content", kind: "long", initial: "" }, { key: "mime_type", label: "File type", kind: "text", initial: "text/plain" }] },
