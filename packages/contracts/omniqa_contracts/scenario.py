@@ -50,6 +50,21 @@ class Click(Strict):
     action: Literal["click"] = "click"
     target: Target
     count: int = Field(1, ge=1, le=10, description="Rapid repeated clicks, for duplicate-submission tests")
+    button: Literal["left", "right"] = "left"
+    double: bool = Field(False, description="One double-click instead of `count` separate clicks")
+
+
+class Drag(Strict):
+    action: Literal["drag"] = "drag"
+    target: Target
+    to: Target
+
+
+class Download(Strict):
+    """Activates the target and keeps the file it offers. Blocked when no download starts."""
+
+    action: Literal["download"] = "download"
+    target: Target
 
 
 class Fill(Strict):
@@ -134,15 +149,36 @@ class Extract(Strict):
 
 
 class LaunchApp(Strict):
-    """Desktop adapter only. The app must be on the job's allowed_apps list."""
+    """Desktop and mobile. The app must be on the job's allowed_apps list."""
 
     action: Literal["launch_app"] = "launch_app"
     app: str = Field(description="Bundle id, executable path or application name")
 
 
+# ---- mobile steps ----
+class Swipe(Strict):
+    action: Literal["swipe"] = "swipe"
+    direction: Literal["up", "down", "left", "right"]
+    target: Target | None = Field(None, description="None = the whole screen")
+
+
+class DeviceControl(Strict):
+    """Mobile adapters only."""
+
+    action: Literal["device"] = "device"
+    do: Literal["rotate_landscape", "rotate_portrait", "background", "foreground", "terminate", "network_off", "network_on",
+                "grant_permission", "deny_permission"]
+    value: str = Field("", description="Permission name, for the two permission actions")
+
+
+class OpenLink(Strict):
+    action: Literal["open_link"] = "open_link"
+    url: str = Field(description="Deep link the app under test handles")
+
+
 StepAction = Annotated[
     Navigate | Click | Fill | Select | SetChecked | Press | Upload | Hover | GoBack | Reload | WaitFor
-    | Login | HttpRequest | Extract | LaunchApp,
+    | Login | HttpRequest | Extract | LaunchApp | Drag | Download | Swipe | DeviceControl | OpenLink,
     Field(discriminator="action"),
 ]
 
@@ -165,13 +201,16 @@ class Assertion(Strict):
     same_status_all(one_of)    every repeated response of the last http_request has a status in one_of
     count_success(op, number)  number of 2xx among the repeated responses
     response_time_ms(op, number)
+    focus_visible()            the focused element is visible and shows that it has the focus
+    file_downloaded(value)     name of the last downloaded file, regular expression; op/number compare its size when given
+    app_running()              mobile and desktop: the app under test has not crashed or closed
     """
 
     kind: Literal[
         "url_matches", "url_not_matches", "text_visible", "text_absent", "element_visible",
         "element_absent", "element_enabled", "element_count", "http_status", "json_path", "json_schema",
         "header_present", "no_server_error", "no_console_error", "state_changed", "field_invalid",
-        "same_status_all", "count_success", "response_time_ms",
+        "same_status_all", "count_success", "response_time_ms", "focus_visible", "file_downloaded", "app_running",
     ]
     description: str = ""
     target: Target | None = None
@@ -205,7 +244,7 @@ class ScenarioSpec(Strict):
     category: TestCategory
     risk: Severity = Severity.MEDIUM
     priority: int = Field(3, ge=1, le=5, description="1 = most important")
-    adapter: Literal["browser", "api", "desktop"]
+    adapter: Literal["browser", "api", "desktop", "android", "ios"]
     user_role: str | None = Field(None, description="None = guest")
     preconditions: list[str] = []
     test_data: dict[str, str] = {}

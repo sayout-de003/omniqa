@@ -92,3 +92,37 @@ version, bounded concurrency; one browser.audit job) -> investigating (failures_
 each, investigate, regression.compare) -> report, quality gate, notifications -> completed | partial | failed | cancelled.
 `kind=discovery` stops after planning. `kind=regression` skips discovery. Any blocked scenario or unfinished phase makes
 the run `partial`, never `completed`.
+
+## Phase 2: ownership and hooks
+
+The rules at the top still hold: nothing heavy on this Mac, no `npm install`, no commits, no pushes, no agents of your own.
+Contracts for this phase are already in `packages/contracts` (new operations, steps, inputs, `LeasedJob.secrets`).
+Edit files that another owner also edits in small, exact replacements, and re-read them right before the edit.
+
+| Owner | Scope |
+| --- | --- |
+| web-plus | `workers/omniqa_worker/{browser,api_engine*,scenario_runner,http_client}`: new steps and checks, keyboard-only and focus checks, component comparison, guided and targeted exploration, GraphQL, OpenAPI-based fuzzing, imported collections; the matching generators in `modules/scenarios` |
+| checks | `modules/checks` (new), `workers/omniqa_worker/{database,load,scan}`: database checks, load tests, static rules and vulnerable dependencies |
+| mobile | `workers/omniqa_worker/mobile`, `modules/mobile` (new; builds and devices), `.github/workflows/mobile.yml`, `samples/mobile` |
+| connections | GitLab and Bitbucket adapters, Teams, Jira, Linear, weekly summary, forks, merge tracking, CI templates in `integrations/ci` |
+| enterprise | `modules/{sso,scim,mfa}` (new), IP rules, master key rotation, payment providers, cost estimate (`modules/usage`, `modules/billing`) |
+| code-repair | `workers/omniqa_worker/{repo,sandbox}`, `modules/{repair,regression,test_data}`: routes and models for Java, Go, Rust, PHP and C#, data flow, replay on the patch, datasets and personas, maintenance suggestions |
+| operations | PDF and organization reports, OpenTelemetry, metrics, backup and restore, deployment checks in CI, repair-sandbox deployment, `infrastructure/`, `docs/runbooks` |
+| lead | `packages/contracts`, benchmark, `docs/IMPLEMENTATION_ROADMAP.md`, all pushes. The dashboard follows when the APIs exist |
+
+- **New tables:** add the class to `db/models.py` above `TENANT_TABLES`, under a comment with your owner name, derived from
+  `TenantRow`. The first migration builds from the models; do not write a second one.
+- **Settings:** add to `core/config.py`, `.env.example` and `infrastructure/docker/docker-compose.yml` together.
+  A setting or option that no code uses must not exist.
+- **Dependencies:** add to `pyproject.toml` with a lower bound and list the exact version in your report. The lead updates
+  `infrastructure/constraints.txt`. Check the licence; no GPL or AGPL code in the product. External tools run as
+  separate processes with a pinned version.
+- **Checks in a run:** `checks.service.plan_checks(db, run) -> list[str]` returns ids of queued jobs for the project's
+  enabled checks. `enqueue_audits` adds them; `ingest_audits` stores their `observations` and `metrics`. Owner: checks.
+  A new observation kind needs an entry in `defect_intelligence/classify.py`.
+- **Job secrets:** `jobs.service` fills `LeasedJob.secrets` at lease time, only for the operation that needs them, and
+  audits it. They are never in the payload, a log or evidence. Owner: checks.
+- **Mobile scenarios** use `ScenarioSpec.adapter` `android` or `ios`; `OPERATION` in `workflows/activities.py` maps both to
+  `mobile.execute_scenario`. Owner: mobile.
+- **Live services** (payment, identity provider, GitLab, a device) are not available. Build against the documented API,
+  test with a local stand-in, and say in your report what was not tried live. Never present a stand-in as the feature.

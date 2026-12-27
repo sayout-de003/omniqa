@@ -13,7 +13,7 @@ Both tokens go in `Authorization: Bearer`. The execution token is a JWT scoped t
 """
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -65,6 +65,12 @@ class Budget(BaseModel):
     max_states: int = 60
 
 
+class LoadLimits(BaseModel):
+    max_users: int = Field(10, ge=1, le=1000)
+    max_requests_per_second: float = Field(20, gt=0, le=2000)
+    max_seconds: int = Field(60, ge=5, le=3600)
+
+
 class JobPolicy(BaseModel):
     policy_id: str | None = None
     autonomy: Autonomy = Autonomy.TEST
@@ -72,6 +78,7 @@ class JobPolicy(BaseModel):
     allow_security_active: bool = False
     allowed_apps: list[str] = Field([], description="Desktop jobs may launch and control only these")
     is_production: bool = False
+    load: LoadLimits | None = Field(None, description="None = load tests are not approved for this environment")
     network: NetworkPolicy
     budget: Budget = Budget()
 
@@ -114,11 +121,60 @@ class AnalyzeRepositoryInput(BaseModel):
     source: RepositorySource
 
 
+class ReplayTarget(BaseModel):
+    """How to start the patched application inside the sandbox and repeat the original failure against it."""
+
+    start_command: list[str]
+    port: int = Field(ge=1, le=65535)
+    ready_path: str = "/"
+    scenario: ScenarioSpec
+
+
 class RepairVerifyInput(BaseModel):
     source: RepositorySource
+    replay: ReplayTarget | None = None
     patch: str = Field(description="Unified diff")
     test_command: list[str] | None = Field(None, description="argv; detected when absent")
     baseline_first: bool = Field(True, description="Run the suite unpatched first, to separate existing failures")
+
+
+class MobileScenarioInput(ExecuteScenarioInput):
+    platform: Literal["android", "ios"]
+    app_id: str = Field(description="Android package or iOS bundle id")
+    build_evidence_id: str | None = Field(None, description="APK or zipped .app to install; None = already installed")
+    device: str | None = Field(None, description="Emulator, simulator or device id; None = the worker's default")
+
+
+class DatabaseCheckInput(BaseModel):
+    """The connection string is in LeasedJob.secrets['database_url']."""
+
+    engine: Literal["postgresql", "mysql", "sqlite"]
+    checks: list[str] = ["foreign_keys", "duplicates", "nulls", "constraints", "indexes"]
+    tables: list[str] = Field([], description="Empty = all")
+    expected_models: list[dict[str, Any]] = Field([], description="Models found in source, to compare with the real schema")
+    row_limit: int = Field(100_000, ge=1)
+
+
+class LoadRequest(BaseModel):
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "GET"
+    path: str
+    json_body: Any | None = None
+    weight: int = Field(1, ge=1)
+
+
+class LoadInput(BaseModel):
+    base_url: str
+    profile: Literal["smoke", "baseline", "load", "stress", "spike", "soak", "recovery"] = "smoke"
+    requests: list[LoadRequest] = Field(min_length=1)
+    role: str | None = None
+    users: int = Field(1, ge=1)
+    seconds: int = Field(30, ge=5)
+    thresholds: dict[str, float] = Field({}, description="p95_ms, error_rate, min_rps")
+
+
+class SecurityScanInput(BaseModel):
+    source: RepositorySource
+    checks: list[str] = ["rules", "dependencies"]
 
 
 class ConnectionCheckInput(BaseModel):
@@ -149,6 +205,7 @@ class LeasedJob(BaseModel):
     heartbeat_seconds: int = 5
     execution_token: str = Field(repr=False)
     accounts: list[Account] = Field([], description="Only the roles this job needs")
+    secrets: dict[str, str] = Field({}, repr=False, description="Other credentials, decrypted at lease time and never stored")
 
 
 class HeartbeatReply(BaseModel):
@@ -217,6 +274,7 @@ class RepairVerifyResult(BaseModel):
     patched: dict[str, Any] | None = None
     new_failures: list[str] = []
     fixed: list[str] = []
+    replay: ScenarioResult | None = Field(None, description="None = the original failure was not repeated on the patch")
     sandbox: str = Field("", description="Isolation backend that was used")
     error: str | None = None
 
@@ -248,4 +306,8 @@ INPUT_MODELS: dict[Operation, type[BaseModel]] = {
     Operation.REPOSITORY_ANALYZE: AnalyzeRepositoryInput,
     Operation.REPAIR_VERIFY: RepairVerifyInput,
     Operation.CONNECTION_CHECK: ConnectionCheckInput,
+    Operation.MOBILE_EXECUTE_SCENARIO: MobileScenarioInput,
+    Operation.DATABASE_CHECK: DatabaseCheckInput,
+    Operation.PERFORMANCE_LOAD: LoadInput,
+    Operation.SECURITY_SCAN: SecurityScanInput,
 }

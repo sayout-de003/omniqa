@@ -93,6 +93,10 @@ class EvidenceType(StrEnum):
     PATCH = "patch"
     TEST_OUTPUT = "test_output"
     REPORT = "report"
+    DEVICE_LOG = "device_log"
+    LOAD_REPORT = "load_report"
+    SCAN_REPORT = "scan_report"
+    DOWNLOAD = "download"  # a file the tested application offered
 
 
 class Operation(StrEnum):
@@ -104,6 +108,10 @@ class Operation(StrEnum):
     REPOSITORY_ANALYZE = "repository.analyze"
     REPAIR_VERIFY = "repair.verify"
     CONNECTION_CHECK = "connection.check"
+    MOBILE_EXECUTE_SCENARIO = "mobile.execute_scenario"
+    DATABASE_CHECK = "database.check"  # read-only consistency and constraint checks
+    PERFORMANCE_LOAD = "performance.load"
+    SECURITY_SCAN = "security.scan"  # static rules and vulnerable dependencies of a repository
 
 
 class TestCategory(StrEnum):
