@@ -1,0 +1,13 @@
+{
+  "name": "@omniqa/desktop-driver",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Controls desktop apps for OmniQA desktop scenarios. Started by omniqa_worker.desktop.",
+  "main": "main.js",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test test/",
+    "build-windows-helper": "powershell -NoProfile -File build-windows-helper.ps1"
+  },
+  "optionalDependencies": { "koffi": "3.5.1" }
+}

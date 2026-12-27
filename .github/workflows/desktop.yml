@@ -1,0 +1,54 @@
+name: Desktop driver
+on:
+  push:
+    paths: ["workers/desktop/**", "workers/omniqa_worker/desktop/**", "tests/system/*desktop*", "tests/system/greeter_gtk.py", ".github/workflows/desktop.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: node --test "workers/desktop/test/*.test.js"
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends xvfb openbox xdotool ffmpeg dbus at-spi2-core \
+            python3-dbus python3-xlib python3-gi gir1.2-gtk-3.0
+          pip install -e '.[dev]'
+      - name: Real app on a virtual display
+        env: {OMNIQA_DESKTOP_SMOKE: "1"}
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- bash -c '
+            openbox & sleep 1
+            node workers/desktop/test/bind.js && pytest tests/system/test_desktop_linux.py -s'
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: npm run build-windows-helper
+        working-directory: workers/desktop
+      - run: node workers/desktop/test/bind.js
+
+  # macOS minutes cost ten times as much in a private repository, so this one is started by hand.
+  macos:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: npm install --no-audit --no-fund
+        working-directory: workers/desktop
+      - run: node workers/desktop/test/bind.js
