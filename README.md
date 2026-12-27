@@ -1,0 +1,41 @@
+# OmniQA
+
+OmniQA explores a web application, works out its features, writes and runs tests, and reports the defects it can
+reproduce, with evidence. With source access it also points to the code behind a failure and checks proposed fixes in a
+sandbox. It is a multi-tenant service with a dashboard, an API, a CLI and a local agent.
+
+**Status: pre-release.** What works, what is partial and what is missing is listed in
+[docs/IMPLEMENTATION_ROADMAP.md](docs/IMPLEMENTATION_ROADMAP.md). Read it before relying on a feature.
+
+## Layout
+
+| Path | Content |
+| --- | --- |
+| `backend/` | API and control worker: FastAPI, Temporal, PostgreSQL |
+| `workers/` | Browser, API, repository, sandbox and desktop workers |
+| `packages/contracts/` | Data contracts shared by the API and the workers |
+| `apps/dashboard`, `apps/cli` | React dashboard; `omniqa` command with the local agent |
+| `samples/buggyshop` | Sample shop with deliberate defects, used by the benchmark |
+| `tests/` | Unit, integration, security, desktop (`system`) and benchmark (`acceptance`) tests |
+| `infrastructure/` | Docker Compose, Kubernetes |
+
+## Run it
+
+The full stack needs Docker and several GB of memory.
+
+    cp .env.example .env      # fill in the required values
+    docker compose --env-file .env -f infrastructure/docker/docker-compose.yml up --build
+
+The dashboard is then on http://127.0.0.1:5273. Add `--profile sample` to start the sample shop too.
+
+## Tests
+
+Tests run in GitHub Actions on every push. `Benchmark` is started by hand from the Actions tab: it gives OmniQA the
+sample shop without the list of its defects and scores the result.
+
+## Documents
+
+[Product](docs/PRODUCT.md) · [Architecture](docs/architecture/ARCHITECTURE.md) ·
+[Module interfaces](docs/architecture/INTERFACES.md) · [Database](docs/DATABASE.md) · [Security](SECURITY.md) ·
+[Threat model](docs/security/THREAT_MODEL.md) · [Runbook](docs/runbooks/execution.md) ·
+[Status and roadmap](docs/IMPLEMENTATION_ROADMAP.md) · [Third-party code](docs/THIRD_PARTY.md)
