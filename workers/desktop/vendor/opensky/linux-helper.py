@@ -2,7 +2,8 @@
 # Changes: a test needs the text under test, so this reads names, labels and field values, which upstream filters
 # out. Password fields are still never read. Answers many requests per process; covers every showing window of the
 # given processes; reports the process at a point, the pointer and the window title; drops pressing, matching and
-# keyboard-focus requests, which lib/driver.js does with ordinary input.
+# keyboard-focus requests, which lib/driver.js does with ordinary input. A property name that X does not know counts
+# as not set.
 import hashlib
 import json
 import sys
@@ -44,7 +45,10 @@ def identity(*parts):
 
 
 def xproperty(win, name, kind):
-    found = win.get_property(x.intern_atom(name, only_if_exists=True), kind, 0, 4096)
+    atom = x.intern_atom(name, only_if_exists=True)
+    if not atom:  # no program has used this name yet, so no window can have the property
+        return None
+    found = win.get_property(atom, kind, 0, 4096)
     return found.value if found else None
 
 
