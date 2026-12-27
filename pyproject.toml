@@ -21,7 +21,7 @@ worker = [
   "playwright>=1.49", "pillow>=11", "tree-sitter>=0.23", "tree-sitter-language-pack>=0.7",
   "jsonschema>=4.23", "typer>=0.15",
 ]
-dev = ["pytest>=8.3", "pytest-timeout>=2.3", "pytest-xdist>=3.6", "ruff>=0.8", "pgserver>=0.1.4", "respx>=0.22", "import-linter>=2.1"]
+dev = ["pytest>=8.3", "pytest-timeout>=2.3", "pytest-xdist>=3.6", "ruff>=0.8", "respx>=0.22", "import-linter>=2.1"]
 
 [tool.setuptools.packages.find]
 where = ["backend", "packages/contracts", "workers"]

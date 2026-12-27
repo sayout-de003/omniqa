@@ -70,6 +70,7 @@ class JobPolicy(BaseModel):
     autonomy: Autonomy = Autonomy.TEST
     allow_destructive: bool = False
     allow_security_active: bool = False
+    allowed_apps: list[str] = Field([], description="Desktop jobs may launch and control only these")
     is_production: bool = False
     network: NetworkPolicy
     budget: Budget = Budget()
@@ -242,6 +243,7 @@ INPUT_MODELS: dict[Operation, type[BaseModel]] = {
     Operation.BROWSER_DISCOVER: DiscoverInput,
     Operation.BROWSER_EXECUTE_SCENARIO: ExecuteScenarioInput,
     Operation.API_EXECUTE_SCENARIO: ExecuteScenarioInput,
+    Operation.DESKTOP_EXECUTE_SCENARIO: ExecuteScenarioInput,
     Operation.BROWSER_AUDIT: AuditInput,
     Operation.REPOSITORY_ANALYZE: AnalyzeRepositoryInput,
     Operation.REPAIR_VERIFY: RepairVerifyInput,

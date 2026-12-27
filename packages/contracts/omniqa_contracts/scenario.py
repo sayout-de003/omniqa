@@ -133,9 +133,16 @@ class Extract(Strict):
     expression: str = Field("", description="Dotted JSON path, header name, or CSS selector")
 
 
+class LaunchApp(Strict):
+    """Desktop adapter only. The app must be on the job's allowed_apps list."""
+
+    action: Literal["launch_app"] = "launch_app"
+    app: str = Field(description="Bundle id, executable path or application name")
+
+
 StepAction = Annotated[
     Navigate | Click | Fill | Select | SetChecked | Press | Upload | Hover | GoBack | Reload | WaitFor
-    | Login | HttpRequest | Extract,
+    | Login | HttpRequest | Extract | LaunchApp,
     Field(discriminator="action"),
 ]
 
@@ -198,7 +205,7 @@ class ScenarioSpec(Strict):
     category: TestCategory
     risk: Severity = Severity.MEDIUM
     priority: int = Field(3, ge=1, le=5, description="1 = most important")
-    adapter: Literal["browser", "api"]
+    adapter: Literal["browser", "api", "desktop"]
     user_role: str | None = Field(None, description="None = guest")
     preconditions: list[str] = []
     test_data: dict[str, str] = {}
