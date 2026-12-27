@@ -1,14 +1,13 @@
 import pytest
 from cryptography.exceptions import InvalidTag
-from omniqa_contracts.enums import Operation
-from omniqa_contracts.protocol import INPUT_MODELS
-from omniqa_contracts.scenario import ScenarioSpec
-from pydantic import ValidationError
-
 from omniqa.core.crypto import decrypt, encrypt
 from omniqa.core.errors import Conflict, NotFound
 from omniqa.core.ids import new_id
 from omniqa.core.storage import FilesystemStorage
+from omniqa_contracts.enums import Operation
+from omniqa_contracts.protocol import INPUT_MODELS
+from omniqa_contracts.scenario import ScenarioSpec
+from pydantic import ValidationError
 
 
 def test_ciphertext_is_bound_to_organization_and_purpose():

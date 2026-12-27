@@ -1,0 +1,94 @@
+# Module interfaces and ownership
+
+Work only inside the paths you own. If you need a change elsewhere, make the smallest additive edit and mention it in
+your final report. Do not edit `packages/contracts`, `backend/omniqa/db/models.py` or `core/` unless something is
+wrong there; then fix it and say so.
+
+## Rules
+
+- **Never run anything heavy on this Mac.** No servers, databases, browsers, test suites, `npm install` or builds.
+  Allowed: editing files, `.venv/bin/ruff check <your files>`, `python3 -m py_compile`. Tests run in GitHub Actions after
+  the lead pushes. Do not commit or push; the lead does that.
+- Handlers are plain `def`. Use `Annotated[Ctx, Depends(require("perm"))]`, `ctx.get(Model, id)`, `paginate(...)`,
+  `ctx.audit(...)` for every write, and the errors in `core/errors.py`. Response bodies are Pydantic models.
+- A module is `backend/omniqa/modules/<name>/{router,service,schemas}.py`. Routers are discovered automatically: export
+  `router` (/api/v1) and/or `internal_router` (/internal/v1). Services take a `Session` first and never commit.
+- Services call other modules only through the functions below. Import them inside the function that needs them.
+- No mocks or placeholder behaviour in product code. If something is out of scope, return a clear `Unavailable` error.
+- Tests: `tests/{unit,integration,security}/test_<area>_*.py`. Integration tests use the `client` and `make_org`
+  fixtures. Cover the failure and cross-tenant cases, not only the good path. Mock only external networks.
+- Text for users is plain, short English. Python 3.12, 110 columns, comments only where the reason is not obvious.
+
+## Owners
+
+| Owner | Paths |
+| --- | --- |
+| identity | modules: auth, organizations, members, workspaces, projects, applications, environments, integrations, api_keys, audit, usage, billing, notifications; docs/security |
+| execution-control | modules: jobs, evidence, test_runs, schedules, reporting, ci; workflows/; docs/runbooks |
+| intelligence | modules: knowledge_graph, features, scenarios, defect_intelligence, repair, regression; agents/; adapters/llm |
+| web-worker | workers/omniqa_worker except repo/ and desktop/; apps/cli |
+| repo-worker | workers/omniqa_worker/repo, workers/omniqa_worker/sandbox; adapters/github |
+| desktop-worker | workers/desktop, workers/omniqa_worker/desktop |
+| dashboard | apps/dashboard |
+| sample-app | samples/buggyshop, tests/acceptance, infrastructure/ |
+
+## Cross-module functions
+
+    # usage/service.py (identity)
+    record_usage(db, *, organization_id, project_id, run_id, meter: str, quantity: float, idempotency_key: str) -> None
+    check_run_allowed(db, *, organization_id, project_id) -> None        # raises LimitExceeded
+    remaining_budget(db, *, organization_id, project_id) -> dict[str, float | None]   # by meter, None = no limit
+    # meters: browser_seconds desktop_seconds api_requests analysis_seconds sandbox_seconds llm_input_tokens
+    #         llm_output_tokens evidence_bytes video_seconds
+    # notifications/service.py (identity)
+    notify(db, *, organization_id, event: str, title: str, body: str, url: str, data: dict) -> None   # queues deliveries
+    deliver_pending(db, limit=50) -> int                                  # called by a Temporal schedule
+    # environments/service.py (identity)
+    resolve_accounts(db, environment_id, roles: list[str]) -> list[protocol.Account]       # decrypts; audit the access
+    # integrations/service.py (identity)
+    repository_source(db, repository_id, *, commit_sha=None, branch=None) -> RepositorySource   # with a short-lived token
+
+    # jobs/service.py (execution-control)
+    enqueue(db, *, organization_id, project_id, run_id, environment_id, operation, input: BaseModel, idempotency_key,
+            account_roles=(), application_version=None, agent_id=None) -> TestJob    # builds JobPolicy from project + environment
+    # evidence/service.py (execution-control)
+    read_bytes(db, evidence_id) -> bytes          # verifies SHA-256
+    store(db, *, project_id, run_id, type, data: bytes, mime_type, label="", scenario_execution_id=None, extra=None) -> EvidenceAsset
+    # test_runs/service.py (execution-control)
+    create_run(db, *, organization_id, project_id, environment_id, kind="full", trigger="manual", config=None,
+               repository_id=None, commit_sha=None, branch=None, pull_request=None, created_by=None, idempotency_key=None) -> TestRun
+    start_workflow(run: TestRun) -> None          # after commit
+    emit(db, run_id, type, message, data=None) -> None
+
+    # intelligence; called by workflow activities, every one idempotent
+    knowledge_graph.service.ingest_analysis(db, run_id: str | None, snapshot_id, bundle: AnalysisBundle) -> None
+    knowledge_graph.service.ingest_discovery(db, run_id, bundle: DiscoveryBundle) -> None
+    scenarios.service.generate_for_run(db, run_id) -> list[str]           # ids of new or updated scenarios
+    scenarios.service.select_for_run(db, run_id) -> list[str]             # scenario version ids to execute, by priority
+    defect_intelligence.service.process_observations(db, run_id, observations: list[Observation]) -> list[str]   # finding ids
+    defect_intelligence.service.failures_to_reproduce(db, run_id) -> list[str]     # scenario execution ids
+    defect_intelligence.service.investigate(db, run_id) -> list[str]      # after reproduction: classify, correlate, dedupe
+    regression.service.compare(db, run_id) -> RegressionResult | None
+    repair.service.on_verify_finished(db, proposal_id, result: RepairVerifyResult) -> None
+
+    # adapters/github.py (repo-worker): httpx client, no code execution
+    GitHubApp().installation_token(installation_id, repositories=None, permissions=None) -> str
+    list_repositories(token) / create_branch_with_patch(token, full_name, base_sha, branch, files: dict[str, str | None], message)
+    open_pull_request(token, full_name, head, base, title, body) / create_check_run(...) / upsert_pr_comment(...)
+    verify_webhook(secret, body: bytes, signature: str) -> bool
+
+    # workers/omniqa_worker/runtime.py (web-worker)
+    HANDLERS: dict[Operation, Callable[[JobContext], dict]]               # a handler returns JobResult.output
+    class JobContext: job, input, accounts, policy; event(type, message, **data); upload(meta fields, data: bytes) -> str;
+        download(evidence_id) -> bytes; check_cancelled(); usage: dict[str, float]; workdir: Path; proxy_url: str
+    # repo-worker:     repo/handler.py: analyze(ctx) -> dict, sandbox/handler.py: verify_repair(ctx) -> dict
+    # desktop-worker:  desktop/handler.py: execute_scenario(ctx) -> dict
+
+## Run pipeline (`QARunWorkflow`)
+
+queued -> analyzing (repository.analyze, ingest_analysis; skipped without a repository) -> discovering (browser.discover,
+ingest_discovery, process_observations) -> planning (generate_for_run, select_for_run) -> running (one job per scenario
+version, bounded concurrency; one browser.audit job) -> investigating (failures_to_reproduce, a `reproduce` execution for
+each, investigate, regression.compare) -> report, quality gate, notifications -> completed | partial | failed | cancelled.
+`kind=discovery` stops after planning. `kind=regression` skips discovery. Any blocked scenario or unfinished phase makes
+the run `partial`, never `completed`.

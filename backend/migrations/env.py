@@ -1,8 +1,7 @@
 from alembic import context
-from sqlalchemy import create_engine
-
 from omniqa.core.config import get_settings
 from omniqa.db.models import Base
+from sqlalchemy import create_engine
 
 engine = create_engine(get_settings().database_url_owner)
 with engine.connect() as connection:

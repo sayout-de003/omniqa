@@ -1,9 +1,8 @@
 import pytest
-from sqlalchemy import select, text
-from sqlalchemy.exc import ProgrammingError
-
 from omniqa.core.tenancy import app_engine, tenant_session
 from omniqa.db import models as m
+from sqlalchemy import select, text
+from sqlalchemy.exc import ProgrammingError
 
 
 def test_a_tenant_sees_only_its_own_rows(make_org):

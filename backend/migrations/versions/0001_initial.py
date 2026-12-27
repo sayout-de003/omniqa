@@ -5,7 +5,6 @@ change needs its own migration. The roles omniqa_app and omniqa_system are creat
 """
 
 from alembic import op
-
 from omniqa.db.models import APPEND_ONLY_TABLES, TENANT_TABLES, Base
 
 revision = "0001"
