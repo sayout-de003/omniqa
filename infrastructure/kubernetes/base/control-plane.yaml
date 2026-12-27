@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: omniqa}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: api}}
+  template:
+    metadata: {labels: {app: api, omniqa/data-access: "true"}}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: api
+          image: omniqa/control-plane
+          ports: [{containerPort: 8400}]
+          envFrom: [{configMapRef: {name: omniqa-config}}, {secretRef: {name: omniqa-control}}]
+          readinessProbe: {httpGet: {path: /readyz, port: 8400}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: 8400}, periodSeconds: 15, failureThreshold: 4}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {memory: 1Gi}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: api, namespace: omniqa}
+spec:
+  selector: {app: api}
+  ports: [{port: 8400, targetPort: 8400}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: control-worker, namespace: omniqa}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: control-worker}}
+  template:
+    metadata: {labels: {app: control-worker, omniqa/data-access: "true"}}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: control-worker
+          image: omniqa/control-plane
+          command: [python, -m, omniqa.workflows.worker]
+          envFrom: [{configMapRef: {name: omniqa-config}}, {secretRef: {name: omniqa-control}}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {memory: 1Gi}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {}}

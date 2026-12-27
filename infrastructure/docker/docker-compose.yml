@@ -1,0 +1,145 @@
+# Full stack on one host. From the repository root:
+#   cp .env.example .env    (fill in the required values)
+#   docker compose --env-file .env -f infrastructure/docker/docker-compose.yml up --build
+# Add `--profile sample` for the sample app. Database passwords go into URLs, so use URL-safe characters.
+name: omniqa
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-control: &control
+  <<: *hardened
+  image: omniqa/control-plane
+  build: {context: ../.., dockerfile: infrastructure/docker/control-plane.Dockerfile}
+  environment:
+    OMNIQA_ENV: production
+    OMNIQA_DATABASE_URL_APP: postgresql+psycopg://omniqa_app:${OMNIQA_APP_DB_PASSWORD:?}@postgres/omniqa
+    OMNIQA_DATABASE_URL_SYSTEM: postgresql+psycopg://omniqa_system:${OMNIQA_SYSTEM_DB_PASSWORD:?}@postgres/omniqa
+    OMNIQA_REDIS_URL: redis://redis:6379/0
+    OMNIQA_TEMPORAL_ADDRESS: temporal:7233
+    OMNIQA_PUBLIC_URL: http://api:8400
+    OMNIQA_DASHBOARD_URL: ${OMNIQA_DASHBOARD_URL:-http://127.0.0.1:5273}
+    OMNIQA_STORAGE_PATH: /data/objects
+    OMNIQA_MASTER_KEY: ${OMNIQA_MASTER_KEY:?}
+    OMNIQA_TOKEN_SIGNING_KEY: ${OMNIQA_TOKEN_SIGNING_KEY:?}
+    OMNIQA_CLOUD_WORKER_KEY: ${OMNIQA_CLOUD_WORKER_KEY:?}
+    OMNIQA_LLM_PROVIDER: ${OMNIQA_LLM_PROVIDER:-none}
+    OMNIQA_LLM_API_KEY: ${OMNIQA_LLM_API_KEY:-}
+    OMNIQA_LLM_BASE_URL: ${OMNIQA_LLM_BASE_URL:-}
+    OMNIQA_LLM_MODEL_REASONING: ${OMNIQA_LLM_MODEL_REASONING:-}
+    OMNIQA_LLM_MODEL_SMALL: ${OMNIQA_LLM_MODEL_SMALL:-}
+    OMNIQA_GITHUB_APP_ID: ${OMNIQA_GITHUB_APP_ID:-}
+    OMNIQA_GITHUB_APP_SLUG: ${OMNIQA_GITHUB_APP_SLUG:-}
+    OMNIQA_GITHUB_APP_PRIVATE_KEY: ${OMNIQA_GITHUB_APP_PRIVATE_KEY:-}
+    OMNIQA_GITHUB_WEBHOOK_SECRET: ${OMNIQA_GITHUB_WEBHOOK_SECRET:-}
+    OMNIQA_SMTP_URL: ${OMNIQA_SMTP_URL:-}
+    OMNIQA_OTLP_ENDPOINT: ${OMNIQA_OTLP_ENDPOINT:-}
+  volumes: [objects:/data]
+  networks: [data, workers, egress]
+  depends_on:
+    migrate: {condition: service_completed_successfully}
+    redis: {condition: service_healthy}
+    temporal: {condition: service_started}
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: omniqa
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      OMNIQA_APP_DB_PASSWORD: ${OMNIQA_APP_DB_PASSWORD:?}
+      OMNIQA_SYSTEM_DB_PASSWORD: ${OMNIQA_SYSTEM_DB_PASSWORD:?}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "postgres", "-d", "omniqa"], interval: 3s, retries: 20}
+    networks: [data]
+
+  redis:
+    <<: *hardened
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    user: redis
+    command: [redis-server, --save, "", --appendonly, "no"]
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 3s, retries: 20}
+    networks: [data]
+
+  # Single-node server with a SQLite file. For production, use a Temporal cluster or Temporal Cloud.
+  temporal:
+    image: temporalio/temporal:latest@sha256:6a61f3ebaed5f315cec908d140fc2837d2f81ff8bacd006cbbcb9ad7285ed1fa
+    restart: unless-stopped
+    command: [server, start-dev, --ip, 0.0.0.0, --headless, --db-filename, /tmp/temporal.db]
+    networks: [data]
+
+  migrate:
+    <<: *hardened
+    image: omniqa/control-plane
+    restart: "no"
+    build: {context: ../.., dockerfile: infrastructure/docker/control-plane.Dockerfile}
+    command: [alembic, -c, backend/alembic.ini, upgrade, head]
+    environment:
+      # Only this one-shot container can change the schema.
+      OMNIQA_DATABASE_URL_OWNER: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:?}@postgres/omniqa
+    networks: [data]
+    depends_on: {postgres: {condition: service_healthy}}
+
+  api:
+    <<: *control
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8400/readyz', timeout=3)"]
+      interval: 5s
+      retries: 20
+
+  control-worker:
+    <<: *control
+    command: [python, -m, omniqa.workflows.worker]
+
+  web-worker:
+    <<: *hardened
+    image: omniqa/web-worker
+    build: {context: ../.., dockerfile: infrastructure/docker/web-worker.Dockerfile}
+    tmpfs: ["/tmp:size=2g", "/home/omniqa:uid=10001,size=512m"]
+    shm_size: 1g
+    mem_limit: 3g
+    pids_limit: 1024
+    environment:
+      OMNIQA_WORKER_API_URL: http://api:8400
+      OMNIQA_WORKER_TOKEN: ${OMNIQA_CLOUD_WORKER_KEY:?}
+      # Chromium's own sandbox needs user namespaces that this container drops. The container is the boundary.
+      OMNIQA_WORKER_CHROMIUM_SANDBOX: "false"
+      OMNIQA_WORKER_OPERATIONS: '["browser.discover","browser.execute_scenario","browser.audit","api.execute_scenario","repository.analyze","connection.check"]'
+    networks: [workers, egress]
+    depends_on: {api: {condition: service_healthy}}
+
+  dashboard:
+    <<: *hardened
+    image: omniqa/dashboard
+    build: {context: ../.., dockerfile: infrastructure/docker/dashboard.Dockerfile}
+    tmpfs: ["/tmp:uid=101", "/etc/nginx/conf.d:uid=101"]
+    ports: ["127.0.0.1:5273:8080"]
+    networks: [workers, front]
+    depends_on: {api: {condition: service_healthy}}
+
+  # Test it through a local agent: cloud workers refuse private addresses by design.
+  sample-app:
+    <<: *hardened
+    profiles: [sample]
+    image: omniqa/sample-app
+    build: {context: ../../samples/buggyshop, dockerfile: ../../infrastructure/docker/sample-app.Dockerfile}
+    ports: ["127.0.0.1:8600:8600"]
+    networks: [front]
+
+networks:
+  data: {internal: true}     # databases: not reachable from workers
+  workers: {internal: true}  # workers and dashboard to the API
+  egress: {}
+  front: {}
+
+volumes:
+  postgres:
+  objects:

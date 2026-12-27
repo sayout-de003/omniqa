@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% import "macros.html" as f %}
+{% set heading = "Edit " ~ product.name if product else "New product" %}
+{% block title %}{{ heading }}{% endblock %}
+{% block main %}
+<h1>{{ heading }}</h1>
+<form method="post" class="card">
+  <label for="product-sku">SKU</label>
+  <input id="sku" name="sku" maxlength="20" value="{{ form.sku }}" required {{ f.invalid(errors, "sku") }}>
+  {{ f.error(errors, "sku") }}
+  <label for="name">Name</label>
+  <input id="name" name="name" maxlength="100" value="{{ form.name }}" required {{ f.invalid(errors, "name") }}>
+  {{ f.error(errors, "name") }}
+  <label for="description">Description</label>
+  <textarea id="description" name="description" maxlength="1000" rows="4">{{ form.description }}</textarea>
+  <label for="category_id">Category</label>
+  <select id="category_id" name="category_id" required {{ f.invalid(errors, "category_id") }}>
+    <option value="">Choose one</option>
+    {% for c in categories %}<option value="{{ c.id }}" {% if c.id | string == form.category_id | string %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+  </select>
+  {{ f.error(errors, "category_id") }}
+  <label for="price">Price</label>
+  <input id="price" name="price" inputmode="decimal" value="{{ form.price }}" required {{ f.invalid(errors, "price") }}>
+  {{ f.error(errors, "price") }}
+  <label for="stock">In stock</label>
+  <input id="stock" name="stock" type="number" min="0" max="1000000" value="{{ form.stock }}" required {{ f.invalid(errors, "stock") }}>
+  {{ f.error(errors, "stock") }}
+  <label for="reorder_level">Reorder level</label>
+  <input id="reorder_level" name="reorder_level" type="number" min="0" max="1000000" value="{{ form.reorder_level }}" required {{ f.invalid(errors, "reorder_level") }}>
+  {{ f.error(errors, "reorder_level") }}
+  <button>Save</button>
+</form>
+<p><a href="{{ '/products/' ~ product.id if product else '/products' }}">Cancel</a></p>
+{% endblock %}

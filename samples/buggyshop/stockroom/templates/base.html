@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} - Stockroom</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <a class="brand" href="/">Stockroom</a>
+    {% if user %}
+    <nav aria-label="Main">
+      <a href="/dashboard">Dashboard</a>
+      <a href="/products">Products</a>
+      <a href="/orders">Orders</a>
+      {% if user.role == "admin" %}<a href="/admin/users">Users</a> <a href="/admin/reports">Reports</a>{% endif %}
+      <a href="/profile">Profile</a>
+    </nav>
+    <form method="post" action="/logout"><button class="plain">Sign out</button></form>
+    {% endif %}
+  </header>
+  <main id="main">
+    {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+    {% block main %}{% endblock %}
+  </main>
+  <footer><a href="/help">Help</a></footer>
+</body>
+</html>

@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block main %}
+<h1>Welcome, {{ user.name }}</h1>
+<p>{{ total }} products in the catalogue. <a href="/orders/new">Place an order</a></p>
+<h2>Low stock</h2>
+{% if low %}<ul>{% for p in low %}<li><a href="/products/{{ p.id }}">{{ p.name }}</a>: {{ p.stock }} left</li>{% endfor %}</ul>
+{% else %}<p>Nothing is running low.</p>{% endif %}
+<h2>Your recent orders</h2>
+{% if recent %}<ul>{% for o in recent %}<li><a href="/orders/{{ o.id }}">Order {{ o.id }}</a>: {{ o.quantity }} &times; {{ o.product_name }}, {{ o.status }}</li>{% endfor %}</ul>
+{% else %}<p>You have not ordered anything yet.</p>{% endif %}
+{% endblock %}

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}{{ p.name }}{% endblock %}
+{% block main %}
+<h1>{{ p.name }}</h1>
+<p>{{ p.description or "No description." }}</p>
+<dl>
+  <dt>SKU</dt><dd><span id="sku-value">{{ p.sku }}</span> <button type="button" data-copy="sku-value">Copy SKU</button> <span role="status" id="copy-status"></span></dd>
+  <dt>Category</dt><dd>{{ category }}</dd>
+  <dt>Price</dt><dd>{{ p.price_cents | money }}</dd>
+  <dt>In stock</dt><dd>{{ p.stock }}</dd>
+  <dt>Reorder level</dt><dd>{{ p.reorder_level }}</dd>
+</dl>
+<div class="row">
+  {% if p.stock > 0 %}<a class="button" href="/orders/new?product={{ p.id }}">Order this</a>{% else %}<button disabled>Out of stock</button>{% endif %}
+  {% if user.role != "staff" %}
+  <a class="button" href="/products/{{ p.id }}/edit">Edit</a>
+  <form method="post" action="/products/{{ p.id }}/delete" data-confirm="Delete this product?"><button class="danger">Delete product</button></form>
+  {% endif %}
+</div>
+<h2>Attachments</h2>
+{% if files %}<ul>{% for a in files %}<li><a href="/attachments/{{ a.id }}" download>{{ a.filename }}</a> ({{ a.size }} bytes)</li>{% endfor %}</ul>
+{% else %}<p>No attachments.</p>{% endif %}
+{% if user.role != "staff" %}
+<form method="post" action="/products/{{ p.id }}/attachments" enctype="multipart/form-data" class="card">
+  <label for="file">Add a file (PDF, PNG or JPEG only, up to 1 MB)</label>
+  <input id="file" name="file" type="file" accept=".pdf,.png,.jpg,.jpeg" required>
+  <button>Upload</button>
+</form>
+{% endif %}
+{% endblock %}

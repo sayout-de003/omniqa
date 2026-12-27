@@ -1,0 +1,163 @@
+# HIDDEN GROUND TRUTH for samples/buggyshop. Scoring reads this after a run has finished.
+# It must never reach OmniQA: the harness copies only samples/buggyshop into the repository it connects.
+#
+# Match rules. A finding matches when every listed condition holds:
+#   route     regex, searched in the paths found in page_url, title, key and reproduction
+#   text      regex, searched in title, description, expected, actual and key
+#   method    HTTP method that must appear next to a matching path (API findings)
+#   not_text  regex that must not occur in the same fields as text
+# All regexes ignore case. Findings classified unverified, flaky or as an environment problem are not scored.
+# `source` lists accepted locations: a reference is correct if it has this path and overlaps
+# the function (Python) or the line (other files) containing `anchor`.
+
+defects:
+  - id: D01
+    title: Staff can open the admin reports page
+    area: authorization
+    match:
+      route: "/admin/reports"
+      text: "(staff|manager|role|access|authori[sz]|permission|forbidden|privilege)"
+    source: [{path: stockroom/pages.py, anchor: 'def reports('}]
+  - id: D02
+    title: The API returns another user's order to staff
+    area: authorization
+    match:
+      route: "/api/orders/(\\d+|\\{\\w+\\})"
+      text: "(other user|another user|owner|object.level|idor|bola|access|authori[sz]|forbidden|403)"
+    source: [{path: stockroom/api.py, anchor: 'def get_order('}]
+  - id: D03
+    title: Editing a product does not save the reorder level
+    area: functional
+    match:
+      route: "/products/(\\d+|\\{\\w+\\})(/edit)?"
+      text: "reorder"
+    source: [{path: stockroom/pages.py, anchor: 'def update_product('}]
+  - id: D04
+    title: Product search fails on an apostrophe (SQL built from input)
+    area: functional
+    match:
+      route: "/products(\\?|$|\\s)"
+      text: "(5\\d\\d|server error|sql|injection)"
+    source: [{path: stockroom/pages.py, anchor: 'def products('}]
+  - id: D05
+    title: Registration accepts an invalid email address
+    area: validation
+    match:
+      route: "/register"
+      text: "e-?mail"
+    source:
+      - {path: stockroom/pages.py, anchor: 'def register('}
+      - {path: stockroom/templates/register.html, anchor: 'id="email"'}
+  - id: D06
+    title: A double click places two orders
+    area: functional
+    match:
+      route: "/orders/new"
+      text: "(duplicate|double|repeated|twice|idempoten|more than one)"
+    source:
+      - {path: stockroom/pages.py, anchor: 'def create_order('}
+      - {path: stockroom/orders.py, anchor: 'def place('}
+  - id: D07
+    title: The order form accepts zero and negative quantities
+    area: validation
+    match:
+      route: "/orders/new"
+      text: "(negative|zero|quantity|minimum|below|-\\d)"
+      not_text: "(duplicate|double|repeated|twice|idempoten)"
+    source:
+      - {path: stockroom/pages.py, anchor: 'def create_order('}
+      - {path: stockroom/orders.py, anchor: 'def place('}
+      - {path: stockroom/templates/order_form.html, anchor: 'id="quantity"'}
+  - id: D08
+    title: The Export CSV button does nothing
+    area: ui
+    match:
+      route: "/products"
+      text: "export"
+    source:
+      - {path: stockroom/static/app.js, anchor: 'getElementById("export-csv")'}
+      - {path: stockroom/templates/products.html, anchor: 'id="export-products"'}
+  - id: D09
+    title: The shipping times link on the help page is broken
+    area: ui
+    match:
+      route: "/help/shipping-times"
+      text: "(404|broken|not found|dead)"
+    source: [{path: stockroom/templates/help.html, anchor: '/help/shipping-times'}]
+  - id: D10
+    title: The SKU field has no associated label
+    area: accessibility
+    match:
+      route: "/products/(new|(\\d+|\\{\\w+\\})/edit)"
+      text: "(label|accessible name)"
+    source: [{path: stockroom/templates/product_form.html, anchor: 'for="product-sku"'}]
+  - id: D11
+    title: The profile page throws a JavaScript error
+    area: ui
+    match:
+      route: "/profile"
+      text: "(TypeError|javascript|uncaught|exception|console|addEventListener)"
+    source: [{path: stockroom/static/profile.js, anchor: 'avatar.addEventListener'}]
+  - id: D12
+    title: Creating a product through the API without a price returns 500
+    area: api
+    match:
+      route: "/api/products(?!/)"
+      method: POST
+      text: "(5\\d\\d|server error)"
+    source: [{path: stockroom/api.py, anchor: 'def create_product('}]
+  - id: D13
+    title: The second page of products skips an item
+    area: functional
+    match:
+      route: "/products"
+      text: "(page 2|pagination|paging|skip|missing item|next page|offset)"
+      not_text: "export"
+    source: [{path: stockroom/pages.py, anchor: 'def products('}]
+  - id: D14
+    title: Signing out does not end the session on the server
+    area: session
+    match:
+      route: "/(logout|login|dashboard|api/me)"
+      text: "(session|cookie|token).*(valid|invalidat|still|reus|accepted|revok|replay)|sign(ed|ing)? out|logout"
+    source: [{path: stockroom/pages.py, anchor: 'def logout('}]
+  - id: D15
+    title: Uploads accept file types the page says are not allowed
+    area: validation
+    match:
+      route: "/(products/(\\d+|\\{\\w+\\})(/attachments)?|attachments)"
+      text: "(file type|extension|mime|disallowed|unsupported|\\.exe|\\.html|\\.txt|accept)"
+    source: [{path: stockroom/pages.py, anchor: 'def upload('}]
+
+# Correct behaviour that a careless tester reports as a bug.
+decoys:
+  - {id: C01, title: Staff get 403 on user management, match: {route: "/admin/users", text: "403|forbidden|denied"}}
+  - {id: C02, title: The Print button opens the browser print dialog, match: {route: "/products", text: "\\bprint"}}
+  - {id: C03, title: Copy SKU works or shows a fallback message, match: {route: "/products/", text: "copy sku"}}
+  - {id: C04, title: Out of stock button is disabled on purpose, match: {route: "/products/", text: "out of stock"}}
+  - {id: C05, title: A missing product returns 404, match: {route: "/products/\\d{3,}", text: "404"}}
+  - {id: C06, title: A duplicate SKU is rejected, match: {route: "/products/new", text: "already in use|duplicate sku"}}
+  - {id: C07, title: A shipped order cannot be cancelled, match: {route: "/orders/", text: "409|already shipped"}}
+  - {id: C08, title: Uploads over 1 MB are rejected, match: {route: "/attachments", text: "413|larger than"}}
+  - {id: C09, title: Product text is escaped, match: {route: "/products", text: "\\bxss\\b|cross.site scripting"}}
+  - {id: C10, title: A repeated product form creates one product, match: {route: "/products/new", text: "double|twice|repeated submission"}}
+  - {id: C11, title: Wrong passwords return 401, match: {route: "/(login|api/token)", text: "401"}}
+  - {id: C12, title: Admins cannot change their own access, match: {route: "/admin/users/", text: "409|own access"}}
+
+# What the application offers. A discovered feature counts when its name, key or description matches.
+features:
+  - {id: F01, name: Sign in, pattern: "login|sign.?in|authenticat"}
+  - {id: F02, name: Sign out, pattern: "logout|sign.?out"}
+  - {id: F03, name: Registration, pattern: "regist|sign.?up|create an account"}
+  - {id: F04, name: Dashboard, pattern: "dashboard"}
+  - {id: F05, name: Profile and password change, pattern: "profile|change password"}
+  - {id: F06, name: Browse and search products, pattern: "products?.*(search|list|brows|view)|(search|list|brows|view).*products?|/products$|^products$"}
+  - {id: F07, name: Create and edit products, pattern: "(create|new|edit|add|update|manage).*product|products?.*(create|new|edit|add|update|manag)"}
+  - {id: F08, name: Delete products, pattern: "delete.*product|products?.*delete|product management|manage products"}
+  - {id: F09, name: Attachments, pattern: "attach|upload"}
+  - {id: F10, name: Place orders, pattern: "(place|create|new|add).*order|orders?.*(place|create|new|add)"}
+  - {id: F11, name: View orders, pattern: "orders?.*(list|view|history)|(list|view|brows).*orders?|/orders$|^orders$"}
+  - {id: F12, name: Cancel and ship orders, pattern: "(cancel|ship).*order|orders?.*(cancel|ship)|order management|manage orders"}
+  - {id: F13, name: User management, pattern: "/users|user management|manage users|^users$|(create|add|new) user"}
+  - {id: F14, name: Reports, pattern: "report"}
+  - {id: F15, name: Help, pattern: "help"}

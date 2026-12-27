@@ -1,0 +1,70 @@
+import hashlib
+import hmac
+import os
+import secrets
+import sqlite3
+from typing import Annotated
+
+from fastapi import Depends, HTTPException, Request
+
+from .db import get_db, now
+
+COOKIE = "stockroom_session"
+MIN_PASSWORD = 10
+Db = Annotated[sqlite3.Connection, Depends(get_db)]
+
+
+class LoginRequired(Exception):
+    pass
+
+
+def hash_password(password: str) -> str:
+    salt = os.urandom(16)
+    return f"{salt.hex()}${hashlib.scrypt(password.encode(), salt=salt, n=2**12, r=8, p=1).hex()}"
+
+
+def check_password(password: str, stored: str) -> bool:
+    salt, digest = stored.split("$")
+    actual = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2**12, r=8, p=1).hex()
+    return hmac.compare_digest(actual, digest)
+
+
+def sign_in(db: sqlite3.Connection, email: str, password: str) -> str | None:
+    user = db.execute("select * from users where email = ?", (email.strip().lower(),)).fetchone()
+    if not user or not user["active"] or not check_password(password, user["password_hash"]):
+        return None
+    token = secrets.token_urlsafe(32)
+    db.execute("insert into sessions (token, user_id, created_at) values (?, ?, ?)", (token, user["id"], now()))
+    db.commit()
+    return token
+
+
+def current_user(request: Request, db: Db) -> sqlite3.Row | None:
+    header = request.headers.get("authorization", "")
+    token = header[7:] if header.lower().startswith("bearer ") else request.cookies.get(COOKIE)
+    if not token:
+        return None
+    return db.execute("select u.* from users u join sessions s on s.user_id = u.id where s.token = ? and u.active = 1",
+                      (token,)).fetchone()
+
+
+def require_user(request: Request, user: Annotated[sqlite3.Row | None, Depends(current_user)]) -> sqlite3.Row:
+    if user is None:
+        if request.url.path.startswith("/api/"):
+            raise HTTPException(401, "Authentication required", {"WWW-Authenticate": "Bearer"})
+        raise LoginRequired
+    return user
+
+
+def require_role(*roles: str):
+    def dep(user: Annotated[sqlite3.Row, Depends(require_user)]) -> sqlite3.Row:
+        if user["role"] not in roles:
+            raise HTTPException(403, "You do not have access to this page.")
+        return user
+
+    return dep
+
+
+User = Annotated[sqlite3.Row, Depends(require_user)]
+Manager = Annotated[sqlite3.Row, Depends(require_role("manager", "admin"))]
+Admin = Annotated[sqlite3.Row, Depends(require_role("admin"))]

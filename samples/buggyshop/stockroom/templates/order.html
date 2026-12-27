@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Order {{ o.id }}{% endblock %}
+{% block main %}
+<h1>Order {{ o.id }}</h1>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<dl>
+  <dt>Product</dt><dd>{{ o.product_name }}</dd>
+  <dt>Quantity</dt><dd>{{ o.quantity }}</dd>
+  <dt>Total</dt><dd>{{ o.total_cents | money }}</dd>
+  <dt>Status</dt><dd>{{ o.status }}</dd>
+  <dt>Note</dt><dd>{{ o.note or "None" }}</dd>
+</dl>
+{% if o.status == "placed" %}
+<div class="row">
+  <form method="post" action="/orders/{{ o.id }}/cancel" data-confirm="Cancel this order?"><button class="danger">Cancel order</button></form>
+  {% if user.role != "staff" %}<form method="post" action="/orders/{{ o.id }}/ship"><button>Mark as shipped</button></form>{% endif %}
+</div>
+{% endif %}
+<p><a href="/orders">Back to orders</a></p>
+{% endblock %}

@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Reports{% endblock %}
+{% block main %}
+<h1>Reports</h1>
+<h2>Revenue by product</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Revenue by product">
+<table><thead><tr><th>Product</th><th>Units</th><th>Revenue</th></tr></thead><tbody>
+{% for r in by_product %}<tr><td>{{ r.product_name }}</td><td>{{ r.units }}</td><td>{{ r.revenue | money }}</td></tr>{% endfor %}
+</tbody></table>
+</div>
+<h2>Revenue by user</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Revenue by user">
+<table><thead><tr><th>Name</th><th>Email</th><th>Orders</th><th>Revenue</th></tr></thead><tbody>
+{% for r in by_user %}<tr><td>{{ r.name }}</td><td>{{ r.email }}</td><td>{{ r.orders }}</td><td>{{ r.revenue | money }}</td></tr>{% endfor %}
+</tbody></table>
+</div>
+{% endblock %}

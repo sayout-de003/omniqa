@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Products{% endblock %}
+{% block main %}
+<h1>Products</h1>
+<form method="get" action="/products" role="search" class="row">
+  <label for="q">Search</label>
+  <input id="q" name="q" type="search" maxlength="100" value="{{ q }}">
+  <label for="category">Category</label>
+  <select id="category" name="category">
+    <option value="">All</option>
+    {% for c in categories %}<option value="{{ c.id }}" {% if c.id == category %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+  </select>
+  <button>Search</button>
+</form>
+<div class="row">
+  {% if user.role != "staff" %}<a class="button" href="/products/new">New product</a>{% endif %}
+  <button type="button" id="export-products">Export CSV</button>
+  <button type="button" data-print>Print</button>
+</div>
+{% if rows %}
+<p>{{ total }} products</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Product list">
+<table>
+  <thead><tr><th>SKU</th><th>Name</th><th>Category</th><th>Price</th><th>Stock</th></tr></thead>
+  <tbody>
+  {% for p in rows %}<tr><td>{{ p.sku }}</td><td><a href="/products/{{ p.id }}">{{ p.name }}</a></td><td>{{ p.category }}</td><td>{{ p.price_cents | money }}</td><td>{{ p.stock }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}<p>No products match your search.</p>{% endif %}
+<nav aria-label="Pages" class="row">
+  {% if page > 1 %}<a href="/products?q={{ q | urlencode }}&category={{ category or '' }}&page={{ page - 1 }}">Previous</a>{% endif %}
+  <span>Page {{ page }}</span>
+  {% if more %}<a href="/products?q={{ q | urlencode }}&category={{ category or '' }}&page={{ page + 1 }}">Next</a>{% endif %}
+</nav>
+{% endblock %}

@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% import "macros.html" as f %}
+{% block title %}Users{% endblock %}
+{% block main %}
+<h1>Users</h1>
+<div class="scroll" tabindex="0" role="region" aria-label="User list">
+<table>
+  <thead><tr><th>Name</th><th>Email</th><th>Access</th></tr></thead>
+  <tbody>
+  {% for u in rows %}<tr><td>{{ u.name }}</td><td>{{ u.email }}</td><td>
+    {% if u.id == user.id %}{{ u.role }} (you){% else %}
+    <form method="post" action="/admin/users/{{ u.id }}" class="row">
+      <select name="role" aria-label="Role of {{ u.name }}">{% for r in roles %}<option {% if r == u.role %}selected{% endif %}>{{ r }}</option>{% endfor %}</select>
+      <label><input type="checkbox" name="active" value="1" aria-label="{{ u.name }} is active" {% if u.active %}checked{% endif %}> Active</label>
+      <button aria-label="Save access of {{ u.name }}">Save</button>
+    </form>{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<h2>Add a user</h2>
+<form method="post" action="/admin/users" class="card">
+  <label for="name">Name</label>
+  <input id="name" name="name" maxlength="100" value="{{ form.name }}" required {{ f.invalid(errors, "name") }}>
+  {{ f.error(errors, "name") }}
+  <label for="email">Email</label>
+  <input id="email" name="email" type="email" value="{{ form.email }}" required {{ f.invalid(errors, "email") }}>
+  {{ f.error(errors, "email") }}
+  <label for="role">Role</label>
+  <select id="role" name="role">{% for r in roles %}<option {% if r == form.role %}selected{% endif %}>{{ r }}</option>{% endfor %}</select>
+  {{ f.error(errors, "role") }}
+  <label for="password">Temporary password (at least 10 characters)</label>
+  <input id="password" name="password" type="password" autocomplete="new-password" minlength="10" required {{ f.invalid(errors, "password") }}>
+  {{ f.error(errors, "password") }}
+  <button>Add user</button>
+</form>
+{% endblock %}

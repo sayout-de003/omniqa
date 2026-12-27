@@ -1,0 +1,17 @@
+# Provisional release gate, chosen before the first benchmark run. Raise the limits as results improve; never lower one
+# to make a build pass.
+black_box:
+  features.ratio: {min: 0.6}
+  features_exercised.ratio: {min: 0.5}
+  defects.detected_ratio: {min: 0.3}
+  false_positives.precision: {min: 0.5}
+  scenarios.ratio: {min: 0.9}
+  self_reproduction.ratio: {min: 0.5}
+white_box:
+  features.ratio: {min: 0.7}
+  features_exercised.ratio: {min: 0.5}
+  defects.detected_ratio: {min: 0.4}
+  false_positives.precision: {min: 0.5}
+  source_references.ratio: {min: 0.4}
+  scenarios.ratio: {min: 0.9}
+  self_reproduction.ratio: {min: 0.5}

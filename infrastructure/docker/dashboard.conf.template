@@ -1,0 +1,23 @@
+server {
+  listen 8080;
+  root /usr/share/nginx/html;
+  server_tokens off;
+  client_max_body_size 20m;
+
+  add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" always;
+  add_header X-Content-Type-Options nosniff always;
+  add_header Referrer-Policy no-referrer always;
+
+  # The API shares the dashboard's origin. /internal/v1 is for workers and is deliberately not proxied here.
+  location /api/ {
+    proxy_pass http://${OMNIQA_API_UPSTREAM};
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+  }
+  location /assets/ { expires 1y; }
+  location / { try_files $uri /index.html; }
+}
