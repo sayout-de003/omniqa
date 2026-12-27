@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omniqa"
+version = "0.1.0"
+description = "Autonomous software quality engineering platform"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115", "uvicorn[standard]>=0.32", "pydantic[email]>=2.9", "pydantic-settings>=2.6",
+  "sqlalchemy>=2.0.36", "alembic>=1.14", "psycopg[binary]>=3.2", "pgvector>=0.3",
+  "redis>=5.2", "temporalio>=1.8", "pyjwt>=2.10", "cryptography>=43", "argon2-cffi>=23.1",
+  "httpx>=0.28", "boto3>=1.35", "structlog>=24.4", "python-multipart>=0.0.17", "pyyaml>=6",
+  "jinja2>=3.1", "opentelemetry-api>=1.28", "opentelemetry-sdk>=1.28",
+  "opentelemetry-exporter-otlp-proto-http>=1.28", "prometheus-client>=0.21",
+]
+
+[project.optional-dependencies]
+worker = [
+  "playwright>=1.49", "pillow>=11", "tree-sitter>=0.23", "tree-sitter-language-pack>=0.7",
+  "jsonschema>=4.23", "typer>=0.15",
+]
+dev = ["pytest>=8.3", "pytest-timeout>=2.3", "pytest-xdist>=3.6", "ruff>=0.8", "pgserver>=0.1.4", "respx>=0.22", "import-linter>=2.1"]
+
+[tool.setuptools.packages.find]
+where = ["backend", "packages/contracts", "workers"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+extend-exclude = ["samples", "apps/dashboard"]
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "ASYNC"]
+ignore = ["B008", "S101", "E501", "S311"]
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+timeout = 180
+addopts = "-q"
+markers = ["browser: launches a real browser", "temporal: needs a Temporal dev server", "benchmark: end-to-end benchmark"]
