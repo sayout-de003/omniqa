@@ -48,7 +48,6 @@ class Settings(BaseSettings):
 
     smtp_url: SecretStr = SecretStr("")  # smtp://user:password@host:587 (STARTTLS) or smtps://...:465
     email_from: str = "OmniQA <no-reply@localhost>"
-    otlp_endpoint: str = ""
     session_hours: int = 24 * 14
 
 

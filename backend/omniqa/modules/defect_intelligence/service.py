@@ -114,12 +114,17 @@ def _graph(db: Session, f: Finding) -> None:
 
 
 def _alert(db: Session, f: Finding) -> None:
-    if f.severity != Severity.CRITICAL or f.confidence != Confidence.HIGH:
-        return
     from ..notifications.service import notify
 
-    notify(db, organization_id=f.organization_id, event="finding.critical", title=f"Critical defect: {f.title}",
-           body=f.actual or f.description, url=f"/projects/{f.project_id}/findings/{f.id}", data={"finding_id": f.id, "classification": f.classification})
+    # Both can apply: a target may listen to only one of them.
+    events = []
+    if f.severity == Severity.CRITICAL and f.confidence == Confidence.HIGH:
+        events.append(("finding.critical", "Critical defect"))
+    if f.classification == FindingClassification.SECURITY_VULNERABILITY:
+        events.append(("finding.security", "Security finding"))
+    for event, label in events:
+        notify(db, organization_id=f.organization_id, event=event, title=f"{label}: {f.title}", body=f.actual or f.description,
+               url=f"/projects/{f.project_id}/findings/{f.id}", data={"finding_id": f.id, "classification": f.classification})
 
 
 def _feature_for(db: Session, project_id: str, url: str) -> str | None:

@@ -173,6 +173,12 @@ def on_verify_finished(db: Session, proposal_id: str, result: RepairVerifyResult
         p.status = "verified" if ok else "proposed" if ok is None else "verification_failed"
         if ok and result.fixed:
             p.confidence = Confidence.HIGH
+        if ok:
+            from ..notifications.service import notify
+
+            f = db.get(Finding, p.finding_id)
+            notify(db, organization_id=p.organization_id, event="repair.approval_requested", title=f"Repair ready for review: {f.title}",
+                   body=reason, url=f"/projects/{p.project_id}/repairs/{p.id}", data={"proposal_id": p.id, "finding_id": f.id})
     db.flush()
 
 

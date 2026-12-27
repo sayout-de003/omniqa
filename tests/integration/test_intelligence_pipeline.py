@@ -270,7 +270,10 @@ def test_repair_is_approved_only_after_an_independent_check(org, client, finding
     assert verifying["status"] == "verifying" and verifying["verifications"][0]["ok"] is None
     assert client.post(url + "/verify", headers=org.headers).status_code == 409
     with tenant_session(org.org_id) as db:
+        db.add(m.Integration(organization_id=org.org_id, kind="webhook", name="Reviews", state="connected", config={"events": ["repair.approval_requested"]}))
+        db.flush()
         repair.on_verify_finished(db, p["id"], RepairVerifyResult(patch_applied=True, sandbox="docker", patched={"passed": 4, "failed": 0, "exit_code": 0}))
+        assert db.scalars(select(m.NotificationDelivery.event)).all() == ["repair.approval_requested"]
     assert client.post(url + "/approve", headers=org.headers, json={}).json()["error"]["code"] == "warnings"
     assert client.post(url + "/approve", headers=org.headers, json={"acknowledge_warnings": True}).status_code == 422
     done = client.post(url + "/approve", headers=org.headers, json={"acknowledge_warnings": True, "reason": "Test is obsolete"}).json()

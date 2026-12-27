@@ -37,7 +37,6 @@ x-control: &control
     OMNIQA_GITHUB_APP_PRIVATE_KEY: ${OMNIQA_GITHUB_APP_PRIVATE_KEY:-}
     OMNIQA_GITHUB_WEBHOOK_SECRET: ${OMNIQA_GITHUB_WEBHOOK_SECRET:-}
     OMNIQA_SMTP_URL: ${OMNIQA_SMTP_URL:-}
-    OMNIQA_OTLP_ENDPOINT: ${OMNIQA_OTLP_ENDPOINT:-}
   volumes: [objects:/data]
   networks: [data, workers, egress]
   depends_on:

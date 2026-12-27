@@ -25,7 +25,7 @@ log = structlog.get_logger()
 KINDS = ("slack", "webhook", "email")
 MAX_ATTEMPTS = 6
 EVENTS = ("run.completed", "run.failed", "finding.critical", "finding.security", "gate.failed", "repair.approval_requested",
-          "quality.weekly_summary", "usage.threshold")
+          "usage.threshold")
 
 
 def subscribed(events: list[str], event: str) -> bool:
