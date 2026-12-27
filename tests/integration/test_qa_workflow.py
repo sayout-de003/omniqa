@@ -3,6 +3,7 @@ the last one runs the real activities on the database, with a worker that speaks
 
 import asyncio
 import uuid
+from typing import Any
 
 import pytest
 from omniqa.workflows.qa_run import QARunWorkflow
@@ -41,11 +42,11 @@ class Fake:
             if extra == 0:
                 async def fn(o: str, r: str): return await run(o, r)
             elif extra == 1:
-                async def fn(o: str, r: str, a: object): return await run(o, r, a)
+                async def fn(o: str, r: str, a: Any): return await run(o, r, a)
             elif extra == 2:
-                async def fn(o: str, r: str, a: object, b: object): return await run(o, r, a, b)
+                async def fn(o: str, r: str, a: Any, b: Any): return await run(o, r, a, b)
             else:
-                async def fn(o: str, r: str, a: object, b: object, c: object): return await run(o, r, a, b, c)
+                async def fn(o: str, r: str, a: Any, b: Any, c: Any): return await run(o, r, a, b, c)
             return activity.defn(name=name)(fn)
 
         return [act(n) for n in (

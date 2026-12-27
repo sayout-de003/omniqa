@@ -45,7 +45,7 @@ class RemoteRepository(BaseModel):
 class RepositoryIn(BaseModel):
     provider: Literal["github", "git", "local"]
     full_name: str = Field(min_length=1, max_length=300, description="owner/name, https clone URL, or local folder")
-    default_branch: str | None = Field(None, max_length=200, pattern=r"^(?!-)[^\s~^:?*\[\\]+$")
+    default_branch: str | None = Field(None, max_length=200, pattern=r"^[^\s~^:?*\[\\-][^\s~^:?*\[\\]*$")
     integration_id: str | None = Field(None, description="github")
     agent_id: str | None = Field(None, description="local")
 
