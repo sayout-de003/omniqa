@@ -3,6 +3,7 @@
 from typing import Annotated, Any
 
 from fastapi import Depends, Query
+from pydantic import BaseModel
 from sqlalchemy import Select
 from sqlalchemy.orm import Session
 
@@ -13,6 +14,11 @@ class PageParams:
 
 
 Page = Annotated[PageParams, Depends()]
+
+
+class PageOut[T](BaseModel):
+    items: list[T]
+    next_cursor: str | None = None
 
 
 def paginate(db: Session, stmt: Select, model: Any, page: PageParams, serialize) -> dict[str, Any]:

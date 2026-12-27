@@ -17,7 +17,7 @@ from fastapi import Depends, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..db.models import ApiKey, AuditEvent, Membership, Role, User, UserSession
+from ..db.models import ApiKey, AuditEvent, Membership, Organization, Role, User, UserSession
 from .crypto import hash_token
 from .errors import Forbidden, NotFound, Unauthenticated
 from .tenancy import open_tenant_session, system_session
@@ -95,7 +95,9 @@ def _permissions(p: Principal, org_id: str) -> set[str]:
     with system_session() as db:
         granted = db.scalar(
             select(Role.permissions).join(Membership, Membership.role_id == Role.id)
-            .where(Membership.user_id == p.user_id, Membership.organization_id == org_id)
+            .join(Organization, Organization.id == Membership.organization_id)
+            .where(Membership.user_id == p.user_id, Membership.organization_id == org_id,
+                   Organization.deleted_at.is_(None))
         )
     if granted is None:  # not a member, or the key's creator has left
         raise NotFound("Organization not found")

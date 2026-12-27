@@ -41,8 +41,13 @@ class Settings(BaseSettings):
     github_app_private_key: SecretStr = SecretStr("")
     github_webhook_secret: SecretStr = SecretStr("")
     github_api_url: str = "https://api.github.com"
+    github_web_url: str = "https://github.com"
+    # OAuth of the same GitHub App: proves that the person connecting an installation has access to it.
+    github_client_id: str = ""
+    github_client_secret: SecretStr = SecretStr("")
 
-    smtp_url: SecretStr = SecretStr("")
+    smtp_url: SecretStr = SecretStr("")  # smtp://user:password@host:587 (STARTTLS) or smtps://...:465
+    email_from: str = "OmniQA <no-reply@localhost>"
     otlp_endpoint: str = ""
     session_hours: int = 24 * 14
 
