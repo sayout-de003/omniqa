@@ -39,6 +39,8 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.12", cache: pip}
       - run: pip install -e '.[worker,dev]'
+      - if: matrix.suite == 'integration'
+        run: playwright install --with-deps chromium
       - run: |
           pytest tests/${{ matrix.suite }} -n auto || { code=$?; [ $code -eq 5 ] && echo "::warning::no tests in this suite yet" || exit $code; }
 

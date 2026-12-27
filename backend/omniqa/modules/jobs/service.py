@@ -46,6 +46,7 @@ log = structlog.get_logger()
 
 LEASE_SECONDS = 45
 HEARTBEAT_SECONDS = 5
+REPAIR_SECONDS = 1500
 QUEUE_PATIENCE = timedelta(minutes=30)
 METERS = {"browser_seconds", "desktop_seconds", "api_requests", "analysis_seconds", "sandbox_seconds", "video_seconds"}
 SCENARIO_OPERATIONS = {
@@ -84,7 +85,7 @@ def _host(url: str | None) -> list[str]:
 
 
 def _policy(project: m.Project, env: m.Environment | None, run: m.TestRun | None, agent_id: str | None,
-            input: BaseModel) -> JobPolicy:
+            operation: Operation, input: BaseModel) -> JobPolicy:
     destructive, active = effective_permissions(env, run)
     hosts = list(env.allowed_hosts) + _host(env.base_url) + _host(env.openapi_url) if env else []
     source: RepositorySource | None = getattr(input, "source", None)
@@ -92,6 +93,8 @@ def _policy(project: m.Project, env: m.Environment | None, run: m.TestRun | None
         hosts += _host(source.clone_url)
     limits = {**project.budgets, **((run.config if run else None) or {}).get("budget", {})}
     budget = Budget.model_validate({k: v for k, v in limits.items() if k in Budget.model_fields and v is not None})
+    if operation == Operation.REPAIR_VERIFY:  # installs dependencies, then runs the test suite twice
+        budget.timeout_seconds = max(budget.timeout_seconds, REPAIR_SECONDS)
     return JobPolicy(
         policy_id=env.id if env else None, autonomy=Autonomy(project.autonomy), allow_destructive=destructive,
         allow_security_active=active, allowed_apps=list(env.allowed_apps) if env else [],
@@ -130,7 +133,7 @@ def enqueue(db: Session, *, organization_id: str, project_id: str, run_id: str |
         job_id=job_id, idempotency_key=idempotency_key, organization_id=organization_id, project_id=project_id,
         run_id=run_id, environment_id=environment_id,
         application_version=application_version or (run.application_version if run else None),
-        operation=operation, input=data, policy=_policy(project, env, run, agent_id, input),
+        operation=operation, input=data, policy=_policy(project, env, run, agent_id, operation, input),
         trace_id=run.trace_id if run else new_id("tr"),
     )
     job = m.TestJob(

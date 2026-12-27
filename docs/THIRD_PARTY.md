@@ -7,6 +7,7 @@ Update this file in the same commit that adds or changes third-party source.
 | --- | --- | --- | --- |
 | saadkamal/opensky | MIT, (c) 2026 Saad Kamal and Opensky contributors | 750e35a77b5ab84864f2268a798d408f5f34c7a8 | Desktop worker, see below |
 | castor639/airglide | MIT, (c) 2026 Airglide contributors | bcf369ae420cce96260c71ec3f9ee6dd64bc7592 | Possible later reference. Nothing copied, and not consulted for the current code |
+| axe-core 4.10.3 | MPL-2.0 | npm tarball, integrity checked | Vendored unmodified in `workers/omniqa_worker/vendor/axe`; runs in audited pages |
 
 ## Adapted files
 

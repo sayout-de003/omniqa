@@ -16,6 +16,9 @@ dependencies = [
   "opentelemetry-exporter-otlp-proto-http>=1.28", "prometheus-client>=0.21",
 ]
 
+[project.scripts]
+omniqa = "omniqa_cli.main:app"
+
 [project.optional-dependencies]
 worker = [
   "playwright>=1.49", "tree-sitter>=0.23",
@@ -28,7 +31,7 @@ worker = [
 dev = ["pytest>=8.3", "pytest-timeout>=2.3", "pytest-xdist>=3.6", "ruff>=0.8", "respx>=0.22", "import-linter>=2.1"]
 
 [tool.setuptools.packages.find]
-where = ["backend", "packages/contracts", "workers"]
+where = ["backend", "packages/contracts", "workers", "apps/cli"]
 
 [tool.setuptools.package-data]
 omniqa_worker = ["**/*.js", "**/*.py", "**/LICENSE*"]
