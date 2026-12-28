@@ -56,6 +56,9 @@ class FindingClassification(StrEnum):
     FLAKY_TEST = "flaky_test"
     CONFIGURATION_ISSUE = "configuration_issue"
     UNVERIFIED = "unverified"
+    UX_CONCERN = "ux_concern"  # a supported usability problem, not a broken function
+    IMPROVEMENT = "improvement"  # advice; never counts as a defect
+    EXPECTED_BEHAVIOR = "expected_behavior"  # looked into, and intended
 
 
 class FailureClassification(StrEnum):
@@ -97,6 +100,7 @@ class EvidenceType(StrEnum):
     LOAD_REPORT = "load_report"
     SCAN_REPORT = "scan_report"
     DOWNLOAD = "download"  # a file the tested application offered
+    UX_CAPTURE = "ux_capture"  # quality.UxCapture
     APP_BUILD = "app_build"  # an APK or a zipped .app that a person uploaded
 
 
@@ -113,6 +117,7 @@ class Operation(StrEnum):
     MOBILE_DISCOVER = "mobile.discover"
     DATABASE_CHECK = "database.check"  # read-only consistency and constraint checks
     PERFORMANCE_LOAD = "performance.load"
+    LOGIC_STATEFUL = "logic.stateful"  # generated API sequences, checked against business rules
     SECURITY_SCAN = "security.scan"  # static rules and vulnerable dependencies of a repository
 
 
@@ -136,6 +141,10 @@ class TestCategory(StrEnum):
     NEGATIVE = "negative"
     BOUNDARY = "boundary"
     EXPLORATORY = "exploratory"
+    BUSINESS_LOGIC = "business_logic"
+    CONCURRENCY = "concurrency"
+    RESILIENCE = "resilience"
+    UX = "ux"
 
 
 class Autonomy(StrEnum):

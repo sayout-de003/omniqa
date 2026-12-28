@@ -128,7 +128,7 @@ class AuditInput(BaseModel):
     base_url: str
     urls: list[str]
     role: str | None = None
-    checks: list[str] = ["accessibility", "visual", "security_headers", "performance", "layout"]
+    checks: list[str] = ["accessibility", "visual", "security_headers", "performance", "layout"]  # and "ux"
     baselines: dict[str, str] = Field({}, description="'<url>|<view>' -> evidence id of the approved baseline. A view is "
                                       "'<w>x<h>', then ';dark', ';reduced-motion' or ';c-<hash>' for a variant or component")
     mask_selectors: list[str] = []
@@ -345,4 +345,4 @@ INPUT_MODELS: dict[Operation, type[BaseModel]] = {
     Operation.DATABASE_CHECK: DatabaseCheckInput,
     Operation.PERFORMANCE_LOAD: LoadInput,
     Operation.SECURITY_SCAN: SecurityScanInput,
-}
+}  # LOGIC_STATEFUL is added by quality.py, which builds on this module

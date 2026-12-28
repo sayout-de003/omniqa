@@ -126,3 +126,65 @@ Edit files that another owner also edits in small, exact replacements, and re-re
   `mobile.execute_scenario`. Owner: mobile.
 - **Live services** (payment, identity provider, GitLab, a device) are not available. Build against the documented API,
   test with a local stand-in, and say in your report what was not tried live. Never present a stand-in as the feature.
+
+## Phase 3: quality intelligence
+
+Goal: from "does it work" to "does it do what the business meant, and can a person use it". This layer sits on top of the
+existing pipeline and changes none of its guarantees:
+
+1. **Hypothesis, scenario, execution, evidence, reproduction, verification, finding.** Nothing skips a step. A model or a
+   heuristic proposes; only a deterministic check in a worker that fails twice can confirm.
+2. **Every fact has a provenance** (`quality.Provenance`). Only a person makes something `user_specified`. A rule with a
+   `BINDING` provenance may use the `specified` oracle, any other rule only `heuristic`. A rejected rule is never used.
+3. **Works without a language model.** The model adds ideas; every feature must be useful with the deterministic part alone.
+   Model input is redacted and bounded by an `AgentContract`; results are stored and reused while the content hash or the
+   commit is unchanged.
+4. **Not tested is never passed.** Say what was not covered and why.
+5. **General rules only.** Never read `tests/acceptance/*manifest*`, never open `samples/` to tune a rule, never name a
+   sample application, route or text in product code. Precision counts as much as recall: a false alarm is a defect of ours.
+6. **Nothing runs on this Mac**: no tests of any size, no servers, browsers, Docker, installs or builds, no vitest and no tsc.
+   Only `.venv/bin/ruff check <your files>` and `python3 -m py_compile`. GitHub Actions runs the tests after the lead pushes.
+   No commits, no pushes, no agents of your own. If something is refused, do not find another way: report it.
+
+Contracts: `omniqa_contracts/quality.py`, new steps and the `expression` check in `scenario.py`, tables under "quality
+intelligence" in `db/models.py`. Change them only when something is wrong, in small exact edits, and report it.
+
+| Owner | Scope |
+| --- | --- |
+| rules | `modules/business_rules` (new): ingest, contradictions, confirm and reject, API, results per run; `modules/application_model` (new): domain, purpose, facts, annotations; domain packs as data in `application_model/domains/`; `workers/omniqa_worker/repo/rules.py`: limits, enums, transitions, uniqueness, guards and formulas read from code |
+| logic | `modules/test_design` (new): scenarios from rules and senior test techniques, risk order, scenario review; worker `logic/` (new): stateful API sequences for `logic.stateful` |
+| browser-steps | `workers/omniqa_worker/{browser,api_engine,scenario_runner,http_client}`: `use_session`, `together`, `conditions`, `fault`, `expression`, the new extract sources, personas |
+| missions | `modules/missions` (new): objectives, rounds, hypotheses, memory, coverage, stop rules; run kind `mission` in `workflows/`; persona and unusual-path variants of scenarios |
+| ux | worker `browser/ux.py` (new) and the `ux` audit check; `modules/ux` (new): heuristics, walkthroughs, consistency between screens; images in `adapters/llm` and `agents/runner.py` |
+| quality | `modules/quality` (new): dimensions, index, readiness policy, trends; `defect_intelligence/verify.py` (new) and `classify.py`; reports |
+| benchmark | `samples/` new applications with hidden defects, `tests/acceptance`. Must not read or change product code beyond the public API |
+
+Functions between owners (import inside the function that needs them; every one idempotent):
+
+    # business_rules/service.py (rules)
+    ingest_source_rules(db, *, project_id, snapshot_id, bundle: AnalysisBundle) -> list[str]   # called by ingest_analysis
+    ingest_discovery_rules(db, run_id, bundle: DiscoveryBundle) -> list[str]                    # called by ingest_discovery
+    usable(db, project_id, *, feature_ids=None) -> list[BusinessRule]                           # not rejected, not outdated
+    record_results(db, run_id) -> None      # from executions whose spec has rule_keys; called before finalize
+    # application_model/service.py (rules)
+    get(db, project_id) -> ApplicationModel;  refresh(db, run_id) -> None                       # after planning
+    risk_patterns(db, project_id) -> list[RiskPattern]                                          # of the recognised domain, else []
+    # test_design/service.py (logic)
+    design(db, run_id, bundle: DiscoveryBundle, routes: list[SourceRoute]) -> list[ScenarioSpec]   # called by generate_for_run
+    plan_stateful(db, run_id) -> str | None;  ingest_stateful(db, run_id, job_id) -> list[str]  # job id; scenario version ids
+    review(spec: ScenarioSpec) -> list[str]        # why a scenario proves nothing; empty = good. Also applied to model output
+    priority(db, project_id) -> dict[str, float]   # feature id -> risk x uncertainty x impact x novelty / cost, 0..1
+    # missions/service.py (missions)
+    next_round(db, run_id, round: int) -> list[str]     # scenario version ids; empty = stop, with the reason stored
+    finish_round(db, run_id, round: int) -> None        # hypotheses get their outcome, memory is updated
+    # ux/service.py (ux)
+    review_run(db, run_id) -> list[str]            # finding ids; after the audits were ingested
+    # defect_intelligence/verify.py (quality)
+    verify(db, finding: Finding) -> None           # fills finding.verification; may lower a classification, never raise it
+    # quality/service.py (quality)
+    assess(db, run_id) -> QualityAssessment        # called by finalize_run, before the report and the gate
+
+Shared files that several owners touch (`workflows/activities.py`, `workflows/qa_run.py`, `scenarios/service.py`,
+`knowledge_graph/service.py`, `test_runs/{router,service}.py`): one line or one small block each, re-read right before the
+edit. missions owns the structure of the workflow and adds the calls to `plan_stateful`, `ingest_stateful`, `review_run`,
+`record_results`, `refresh` and `assess`; the other owners only write those functions.

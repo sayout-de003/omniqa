@@ -143,10 +143,46 @@ class HttpRequest(Strict):
     concurrent: bool = False
 
 
+class UseSession(Strict):
+    """Continue as another visitor, with cookies and tabs of their own. The first use opens the session. The session that
+    a scenario starts in is called "main"."""
+
+    action: Literal["use_session"] = "use_session"
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,30}$")
+    role: str | None = Field(None, description="Signed in on first use; None = guest")
+    same_user_tab: bool = Field(False, description="A second tab that shares the cookies of the current session. Browser only")
+
+
+class Together(Strict):
+    """Sends these requests at the same moment. The checks same_status_all and count_success look at all of them."""
+
+    action: Literal["together"] = "together"
+    requests: list[HttpRequest] = Field(min_length=2, max_length=20)
+
+
+class Conditions(Strict):
+    """Browser only. Changes the connection between the browser and the application, until the next `conditions` step."""
+
+    action: Literal["conditions"] = "conditions"
+    network: Literal["normal", "slow", "offline"] = "normal"
+
+
+class Fault(Strict):
+    """Browser only. The next `times` matching answers are replaced, to see what the page tells the user. `after_send`
+    lets the application process the request and loses only the answer. It does not reach services behind the server."""
+
+    action: Literal["fault"] = "fault"
+    url_pattern: str = Field(description="Part of the path, * as a wildcard. Only the application's own hosts")
+    method: str | None = None
+    answer: Literal["error_500", "error_503", "malformed", "empty", "timeout", "dropped", "after_send"]
+    times: int = Field(1, ge=1, le=20)
+
+
 class Extract(Strict):
     action: Literal["extract"] = "extract"
     var: str
-    source: Literal["json", "header", "text", "url"]
+    source: Literal["json", "header", "text", "url", "json_length", "number"] = Field(
+        description="json_length: size of the list at `expression`. number: the first number in the text of the CSS selector")
     expression: str = Field("", description="Dotted JSON path, header name, or CSS selector")
 
 
@@ -194,7 +230,8 @@ class OpenLink(Strict):
 
 StepAction = Annotated[
     Navigate | Click | Fill | Select | SetChecked | Press | Upload | Hover | GoBack | Reload | WaitFor
-    | Login | HttpRequest | Extract | LaunchApp | Drag | Download | FindRecord | Swipe | DeviceControl | OpenLink,
+    | Login | HttpRequest | Extract | LaunchApp | Drag | Download | FindRecord | Swipe | DeviceControl | OpenLink
+    | UseSession | Together | Conditions | Fault,
     Field(discriminator="action"),
 ]
 
@@ -225,6 +262,8 @@ class Assertion(Strict):
     record_shows(value)        the record, wherever it was found, shows this text; not evaluable when it was not found
     record_count(op, number)   how often the list holds the record; not evaluable when it was not found in the list
     record_absent()            the last find_record did not find it, although an earlier one did in the list
+    expression(expression)     arithmetic comparison of captured values: "after == before - 1", with + - * / ( ) and, or, not,
+                               abs, min, max, round. Names are the vars of extract steps. Not evaluable when one is missing
     app_running()              mobile and desktop: the app under test has not crashed or closed
     """
 
@@ -234,6 +273,7 @@ class Assertion(Strict):
         "header_present", "no_server_error", "no_console_error", "state_changed", "field_invalid",
         "same_status_all", "count_success", "response_time_ms", "focus_visible", "file_downloaded", "app_running",
         "submit_accepted", "field_value", "record_found", "record_shows", "record_count", "record_absent",
+        "expression",
     ]
     description: str = ""
     target: Target | None = None
@@ -276,4 +316,8 @@ class ScenarioSpec(Strict):
     steps: list[Step] = Field(min_length=1)
     cleanup: list[Step] = []
     expected_results: list[str] = []
+    hypothesis: str = Field("", description="What may be wrong, in one sentence. Shown to people, never used as evidence")
+    technique: str = Field("", description="How it was designed: state_transition, boundary, double_submit, stale_tab, ...")
+    persona: str | None = Field(None, description="quality.Persona. The browser adapter sets viewport, input and connection to match")
+    rule_keys: list[str] = Field([], description="Business rules that this scenario tests")
     evidence_requirements: list[EvidenceType] = [EvidenceType.SCREENSHOT, EvidenceType.NETWORK_LOG]

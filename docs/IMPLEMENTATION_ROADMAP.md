@@ -34,55 +34,62 @@ The benchmark is a separate release gate. Its limits are in `tests/acceptance/ga
 
 ## Modules (PRD section 4)
 
-| Module | Status | Missing |
+| Module | Status | Gap |
 | --- | --- | --- |
-| 1 Organizations | partial | Single sign-on |
-| 2 Projects | partial | Mobile builds |
-| 3 Connections | partial | GitLab, Bitbucket, Docker environments, GraphQL, Android, iOS. Repositories: GitHub or a local folder |
-| 4 Repository intelligence | partial | Symbols for Python, JavaScript, TypeScript, Java, Go, Rust, PHP and C#; routes and models only for Python and JavaScript/TypeScript frameworks. No data-flow analysis |
+| 1 Organizations | done | Company sign-in has not been tried with a real identity provider |
+| 2 Projects | done | |
+| 3 Connections | partial | GitHub, GitLab, Bitbucket and local folders are tested against simulated services only. No Docker environments |
+| 4 Repository intelligence | partial | Nine languages. Data flow for Python and JavaScript/TypeScript only. No Rocket, Warp or Poem routes |
 | 5 Discovery | done | |
 | 6 Knowledge graph | done | |
-| 7 Scenarios | done | Performance load, compatibility and database scenarios are not generated |
-| 8 Exploration | partial | Autonomous only: no guided exploration |
-| 9 Browser engine | partial | Double-click, right-click, drag and drop, clipboard and download checks. Firefox and WebKit can be selected but are not tested in CI |
-| 10 API engine | partial | GraphQL, Schemathesis, imported collections. OpenAPI and observed requests work |
-| 11 Database testing | missing | Results are checked through the interface and the API only |
-| 12 Visual testing | partial | Page comparison with masks, overflow, clipped content and broken images. No component comparison, no vision model |
-| 13 Accessibility | partial | axe-core. No keyboard-only or screen-reader run |
-| 14 Security testing | partial | Access between roles, headers, cookies, input probes, secrets in source. No Semgrep, ZAP or vulnerable-dependency scan |
-| 15 Performance | partial | Page timing and layout shift only. No load testing |
-| 16 Desktop | partial | Linux (X11) is tested with a real app in CI. macOS and Windows drivers compile or load, but real input is untested |
-| 17 Mobile | missing | Android and iOS |
-| 18 Test data | partial | Encrypted role accounts, unique values and cleanup steps. No datasets, personas, snapshots or resets |
+| 7 Scenarios | done | Database and load tests are set up as checks, not generated as scenarios |
+| 8 Exploration | done | |
+| 9 Browser engine | partial | No clipboard content checks |
+| 10 API engine | partial | GraphQL covers 30 operations and skips required ids and custom scalars |
+| 11 Database testing | partial | PostgreSQL, MySQL and SQLite, reading only. Not compared before and after a scenario |
+| 12 Visual testing | partial | Pages, components, themes and reduced motion. No vision model |
+| 13 Accessibility | partial | axe-core and a keyboard check, which skips WebKit. No screen reader run |
+| 14 Security testing | partial | Own rules and known vulnerable packages. No Semgrep or ZAP. Maven, NuGet and `pyproject` pins are not read |
+| 15 Performance | partial | Page timing and load tests from one process |
+| 16 Desktop | partial | Linux (X11) is tested with a real app in CI. Real input on macOS and Windows is untested |
+| 17 Mobile | partial | Written and unit tested. **Never run on a device, emulator or simulator.** Needs a local agent; no real iPhones |
+| 18 Test data | done | |
 | 19 Investigation | done | Database operations are not inspected |
-| 20 Repair | partial | Python and Node projects. The repository's tests run in the sandbox; the original failing scenario is not repeated on the patch. No merge tracking |
-| 21 Regression | partial | Schedules, commit and pull request triggers, impact selection, quarantine. Pull requests from forks do not start runs. No maintenance suggestions |
-| 22 CI/CD | partial | GitHub directly; any other system through the CLI. No ready-made plugins |
-| 23 Reports | partial | HTML, JSON, CSV, JUnit, SARIF for each run, and trends. No PDF, no organization-wide report |
-| 24 Notifications | partial | Slack, email, signed webhooks. No Teams, Jira, Linear or weekly summary |
-| 25 Enterprise | partial | Custom roles, audit export, retention, own workers through the agent. No SAML, OIDC, SCIM, IP rules, customer keys or regions |
-| 14 (PRD section) Billing | partial | Metering, limits, spending cap and invoices. No payment provider and no cost estimate before a run. Allowances and overage prices are placeholders |
-| 15 (PRD section) Operations | partial | Leases, retries, dead jobs, one trace id from run to finding. No OpenTelemetry export. The latency and availability targets have not been measured |
+| 20 Repair | partial | Python, Node, Java, Go, Rust, PHP and C#. The failing scenario is repeated without and with the patch, but not for apps that need a database server |
+| 21 Regression | done | |
+| 22 CI/CD | partial | Templates for other systems have not been tried live, and the CLI is not published |
+| 23 Reports | done | PDFs show `?` for scripts that the font lacks, such as Chinese |
+| 24 Notifications | partial | Slack, Teams, email, webhooks, Jira and Linear, none tried live |
+| 25 Enterprise | partial | No SAML logout, encrypted assertions or data regions. Customer keys cover stored credentials only, AWS KMS only |
+| 14 (PRD section) Billing | partial | Razorpay and Stripe, not tried live. No refunds or tax invoices. Prices and allowances are placeholders |
+| 15 (PRD section) Operations | partial | Availability has not been measured. Trace export has not been tried with a real collector |
+
+## Verified in CI
+
+- `Deployment` builds every image, starts the Compose stack, discovers a sample app, stops Redis, checks that the repair
+  sandbox isolates, then backs up, deletes all data and restores it.
+- `Kubernetes` checks the manifests against the schemas. The cluster test is started by hand and has not run yet.
 
 ## Not verified
 
-- The Compose and Kubernetes files have never been started. Neither deploys the repair sandbox; use
-  `omniqa agent --repair` for it.
-- No live GitHub App, language model, SMTP server or payment provider has been used.
-- No load test and no independent security review.
+- No live GitHub App, GitLab, Bitbucket, Jira, Linear, Teams, identity provider, language model, SMTP server, KMS or
+  payment provider has been used.
+- No independent security review.
+- Nothing has run in Kubernetes.
 
 ## Needed from the owner
 
-1. GitHub App: id, slug, private key and webhook secret (MVP-03, MVP-19).
-2. Real prices and allowances, and a payment provider.
-3. SMTP server. Until then, invitation links go to the person who invites.
-4. Optional: a language model key. Without it, hypotheses and written fixes are off; everything else works.
+1. GitHub App: id, slug, private key and webhook secret (MVP-03, MVP-19). For sign-in with GitLab or Bitbucket, an
+   application there.
+2. A server or cloud account, an encrypted place for backups, and a machine of its own for repairs.
+3. Real prices and allowances, and a Razorpay or Stripe account.
+4. SMTP server. Until then, invitation links go to the person who invites.
+5. Optional: a language model key. Without it, hypotheses and written fixes are off; everything else works.
 
 ## Next
 
 1. Pass the benchmark gate, then run it every night.
-2. First deployment, with backups and measured latency.
-3. Repeat the failing scenario against a proposed patch.
-4. GitLab, GraphQL and vulnerable-dependency scanning.
-5. Load testing with approved targets, then database checks.
-6. SSO, then mobile workers.
+2. First real deployment.
+3. Run the mobile worker on an emulator.
+4. Try each connection with a real account.
+5. Independent security review before real customers.

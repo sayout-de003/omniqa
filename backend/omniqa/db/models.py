@@ -583,6 +583,10 @@ class Finding(Base, TenantRow):
     application_version: Mapped[str | None] = mapped_column(String(120))
     commit_sha: Mapped[str | None] = mapped_column(String(64))
     assignee_id: Mapped[str | None] = opt("users")
+    impact: Mapped[str] = mapped_column(Text, default="")  # for the business or the user
+    dimension: Mapped[str] = mapped_column(String(20), default="")  # quality.Dimension
+    # {verdict: upheld | doubtful | rejected, checks: [{name, passed, detail}]}, by defect_intelligence/verify.py
+    verification: Mapped[dict[str, Any]] = mapped_column(default=dict)
 
 
 class FindingEvidence(Base, TenantRow):
@@ -1018,6 +1022,145 @@ class OwnershipRules(Base, TenantRow):
     id: Mapped[str] = pk("own")
     project_id: Mapped[str] = ref("projects", unique=True)
     text: Mapped[str] = mapped_column(Text, default="")
+
+
+# ---------------------------------------------------------------- quality intelligence
+class ApplicationModel(Base, TenantRow):
+    """What the application is for, one row per project. Each fact in `facts` keeps its provenance."""
+
+    __tablename__ = "application_models"
+    id: Mapped[str] = pk("appm")
+    project_id: Mapped[str] = ref("projects", unique=True)
+    domain: Mapped[str] = mapped_column(String(40), default="unknown")  # ecommerce saas banking booking ... unknown
+    domain_confidence: Mapped[str] = mapped_column(String(10), default="low")
+    domain_provenance: Mapped[str] = mapped_column(String(20), default="unverified")
+    purpose: Mapped[str] = mapped_column(Text, default="")
+    facts: Mapped[list[Any]] = mapped_column(default=list)  # {kind, text, provenance, basis[]}
+    commit_sha: Mapped[str | None] = mapped_column(String(64))
+
+
+class BusinessRule(Base, TenantRow):
+    __tablename__ = "business_rules"
+    __table_args__ = (UniqueConstraint("project_id", "key"),)
+    id: Mapped[str] = pk("rule")
+    project_id: Mapped[str] = ref("projects")
+    feature_id: Mapped[str | None] = opt("discovered_features")
+    key: Mapped[str] = mapped_column(String(300))
+    statement: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String(20))  # definition.type
+    definition: Mapped[dict[str, Any]]  # quality.RuleDefinition
+    provenance: Mapped[str] = mapped_column(String(20))  # quality.Provenance
+    status: Mapped[str] = mapped_column(String(20), default="proposed")  # proposed | confirmed | rejected | outdated
+    confidence: Mapped[str] = mapped_column(String(10), default="medium")
+    source_refs: Mapped[list[Any]] = mapped_column(default=list)
+    commit_sha: Mapped[str | None] = mapped_column(String(64))
+    conflicts: Mapped[list[str]] = mapped_column(default=list)  # ids of rules that contradict it
+    decided_by: Mapped[str | None] = opt("users")
+    last_checked_run_id: Mapped[str | None] = opt("test_runs")
+    last_result: Mapped[str] = mapped_column(String(20), default="not_tested")  # not_tested | held | violated | blocked
+
+
+class Mission(Base, TenantRow):
+    """An exploration with an objective, worked on in rounds of one run."""
+
+    __tablename__ = "missions"
+    id: Mapped[str] = pk("miss")
+    project_id: Mapped[str] = ref("projects", index=True)
+    environment_id: Mapped[str] = ref("environments")
+    run_id: Mapped[str | None] = opt("test_runs", index=True)
+    objective: Mapped[str] = mapped_column(Text)
+    mode: Mapped[str] = mapped_column(String(20), default="autonomous")  # autonomous | guided
+    strategies: Mapped[list[str]] = mapped_column(default=list)
+    personas: Mapped[list[str]] = mapped_column(default=list)
+    feature_ids: Mapped[list[str]] = mapped_column(default=list)
+    max_rounds: Mapped[int] = mapped_column(default=5)
+    max_scenarios: Mapped[int] = mapped_column(default=40)
+    status: Mapped[str] = mapped_column(String(20), default="planned")  # planned | running | finished | stopped
+    stop_reason: Mapped[str] = mapped_column(Text, default="")
+    summary: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    created_by: Mapped[str | None] = opt("users")
+
+
+class MissionHypothesis(Base, TenantRow):
+    __tablename__ = "mission_hypotheses"
+    id: Mapped[str] = pk("hyp")
+    mission_id: Mapped[str] = ref("missions", index=True)
+    round: Mapped[int]
+    text: Mapped[str] = mapped_column(Text)
+    basis: Mapped[str] = mapped_column(Text, default="")  # why it was worth trying
+    technique: Mapped[str] = mapped_column(String(40), default="")
+    author: Mapped[str] = mapped_column(String(20), default="system")  # system | llm | user
+    scenario_id: Mapped[str | None] = opt("scenarios")
+    priority: Mapped[float] = mapped_column(Float, default=0)
+    outcome: Mapped[str] = mapped_column(String(20), default="open")  # open | held | refuted | blocked | not_run
+    finding_id: Mapped[str | None] = opt("findings")
+
+
+class ExplorationMemory(Base, TenantRow):
+    """What was tried before, so that the next exploration goes somewhere else."""
+
+    __tablename__ = "exploration_memory"
+    __table_args__ = (UniqueConstraint("project_id", "subject", "technique"),)
+    id: Mapped[str] = pk("mem")
+    project_id: Mapped[str] = ref("projects")
+    subject: Mapped[str] = mapped_column(String(400))  # route, control or rule key
+    technique: Mapped[str] = mapped_column(String(40))
+    times: Mapped[int] = mapped_column(default=0)
+    last_outcome: Mapped[str] = mapped_column(String(20), default="")
+    last_run_id: Mapped[str | None] = opt("test_runs")
+    commit_sha: Mapped[str | None] = mapped_column(String(64))
+
+
+class Annotation(Base, TenantRow):
+    """What a person says about the application: intended behaviour, a warning or a note."""
+
+    __tablename__ = "annotations"
+    id: Mapped[str] = pk("note")
+    project_id: Mapped[str] = ref("projects", index=True)
+    mission_id: Mapped[str | None] = opt("missions")
+    finding_id: Mapped[str | None] = opt("findings")
+    feature_id: Mapped[str | None] = opt("discovered_features")
+    kind: Mapped[str] = mapped_column(String(20))  # intended | risk | note
+    text: Mapped[str] = mapped_column(Text)
+    author_id: Mapped[str | None] = opt("users")
+
+
+class Walkthrough(Base, TenantRow):
+    """A cognitive walkthrough of one workflow on one version of its screens."""
+
+    __tablename__ = "walkthroughs"
+    __table_args__ = (UniqueConstraint("project_id", "key"),)
+    id: Mapped[str] = pk("walk")
+    project_id: Mapped[str] = ref("projects")
+    run_id: Mapped[str | None] = opt("test_runs")
+    key: Mapped[str] = mapped_column(String(300))
+    goal: Mapped[str] = mapped_column(Text)
+    persona: Mapped[str] = mapped_column(String(30), default="first_time")
+    steps: Mapped[list[Any]] = mapped_column(default=list)  # {screen, action, answers: [{question, answer, basis, evidence_id}]}
+    author: Mapped[str] = mapped_column(String(20), default="system")  # system | llm
+    content_hash: Mapped[str] = mapped_column(String(64), default="")  # unchanged screens are not reviewed again
+
+
+class QualityAssessment(Base, TenantRow):
+    """Computed from stored results when a run ends, and never edited."""
+
+    __tablename__ = "quality_assessments"
+    id: Mapped[str] = pk("qa")
+    project_id: Mapped[str] = ref("projects", index=True)
+    run_id: Mapped[str] = ref("test_runs", unique=True)
+    index: Mapped[float | None] = mapped_column(Float)  # None = too little was tested for a number
+    coverage: Mapped[float] = mapped_column(Float, default=0)
+    dimensions: Mapped[list[Any]] = mapped_column(default=list)  # {dimension, status, score, weight, reasons[], counts{}}
+    readiness: Mapped[dict[str, Any]] = mapped_column(default=dict)  # {ready, rules: [...]}
+    commit_sha: Mapped[str | None] = mapped_column(String(64))
+
+
+class QualityPolicy(Base, TenantRow):
+    __tablename__ = "quality_policies"
+    id: Mapped[str] = pk("qpol")
+    project_id: Mapped[str] = ref("projects", unique=True)
+    weights: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    rules: Mapped[dict[str, Any]] = mapped_column(default=dict)
 
 
 TENANT_TABLES = sorted(

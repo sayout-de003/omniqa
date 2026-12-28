@@ -192,5 +192,6 @@ class AnalysisBundle(BaseModel):
     components: list[SymbolInfo] = []
     tests: list[TestInfo] = []
     static_issues: list[StaticIssue] = []
+    rules: list[dict[str, Any]] = Field([], description="quality.SourceRule")
     config_keys: list[str] = Field([], description="Environment variable names only, never values")
     unresolved: list[str] = Field([], description="Disclosed limits: dynamic imports, unparsed files, unsupported languages")
