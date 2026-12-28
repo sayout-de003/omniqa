@@ -21,6 +21,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -177,6 +178,18 @@ def _run(args: list[str], env: dict[str, str]) -> None:
         raise BackupError(f"{args[0]} failed: {r.stderr.strip()[-2000:]}")
 
 
+def _same_version(program: str, c: psycopg.Connection) -> None:
+    """A dump made by newer tools holds settings that the server refuses, which would show only when restoring."""
+    try:
+        text = subprocess.run([program, "--version"], capture_output=True, text=True).stdout  # noqa: S603 - fixed programs
+    except FileNotFoundError:
+        raise BackupError(f"{program} is not installed. Use the client tools of the server's major version.") from None
+    found, server = re.search(r"\) (\d+)", text), c.info.server_version // 10000
+    if not found or int(found[1]) != server:
+        raise BackupError(f"{program} has version {found[1] if found else '?'}, but the server has {server}. Use the client tools "
+                          "of the server's major version.")
+
+
 def _contents(c: psycopg.Connection) -> dict[str, Any]:
     """What a restore must bring back: rows per table, and which tables PostgreSQL protects per organisation."""
     tables = [r[0] for r in c.execute("select tablename from pg_tables where schemaname = 'public' order by 1")]
@@ -199,6 +212,7 @@ def create(target: Target) -> str:
         (work / "started").write_text(name)
         target.put(f"{base}/started", work / "started")  # keeps prune away from the objects of an unfinished backup
         with psycopg.connect(dsn) as c:
+            _same_version("pg_dump", c)
             c.isolation_level, c.read_only = psycopg.IsolationLevel.REPEATABLE_READ, True
             snapshot = c.execute("select pg_export_snapshot()").fetchone()[0]
             _run(["pg_dump", "--format=custom", f"--snapshot={snapshot}", f"--file={work / DUMP}"], env)
@@ -324,6 +338,7 @@ def restore(target: Target, name: str, *, key_lost: bool = False) -> None:
         if not key_lost:
             _check_keys(manifest)
         with psycopg.connect(dsn) as c:
+            _same_version("pg_restore", c)
             if c.execute("select 1 from pg_tables where schemaname = 'public' limit 1").fetchone():
                 raise BackupError("The database is not empty. Restore into a new one.")
             roles = {r[0] for r in c.execute("select rolname from pg_roles where rolname in ('omniqa_app', 'omniqa_system')")}

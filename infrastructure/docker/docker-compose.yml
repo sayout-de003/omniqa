@@ -184,7 +184,7 @@ services:
     devices: [/dev/net/tun]
     mem_limit: 6g
     memswap_limit: 6g
-    cpus: 4
+    cpus: ${OMNIQA_SANDBOX_CPUS:-2} # Docker refuses more than the machine has
     pids_limit: 2048
     volumes: [sandbox-socket:/sandbox, sandbox-data:/home/rootless/.local/share/docker]
     networks: [sandbox]

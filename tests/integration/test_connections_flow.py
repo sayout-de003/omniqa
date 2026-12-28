@@ -328,6 +328,7 @@ def test_reminders_and_the_summary_are_sent_once_a_week(client, make_org, monkey
                              config={"events": ["finding.reminder", "quality.weekly"], "recipients": ["lead@example.com"]}))
         finding(db, o, assignee_id=o.user_id)
         finding(db, o)
+    with system_session() as db:
         person = db.get_one(m.User, o.user_id).email
     later = m.now() + timedelta(days=2)
     for _ in range(2):

@@ -42,6 +42,13 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xmlsec1  # checks SAML signatures
       - if: matrix.suite == 'integration'
         run: |
+          # The backup test needs PostgreSQL's client tools in the version of the server.
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $VERSION_CODENAME-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client-16
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
           docker run -d --name mysql -e MYSQL_ROOT_PASSWORD=mysql -p 3306:3306 mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
           playwright install --with-deps chromium firefox webkit
           timeout 120 sh -c 'until docker exec mysql mysql -h127.0.0.1 -uroot -pmysql -e "select 1" >/dev/null 2>&1; do sleep 2; done'

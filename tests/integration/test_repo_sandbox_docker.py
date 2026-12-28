@@ -1,5 +1,6 @@
 """Runs real containers. In CI a missing Docker is a failure, not a skip."""
 
+import difflib
 import os
 import shutil
 from types import SimpleNamespace
@@ -169,9 +170,9 @@ def write(root, files):
 
 
 def one_line_patch(path, text, old, new):
-    lines = text.splitlines()
-    n = next(i for i, line in enumerate(lines) if old in line)
-    return f"--- a/{path}\n+++ b/{path}\n@@ -{n + 1} +{n + 1} @@\n-{lines[n]}\n+{lines[n].replace(old, new)}\n"
+    changed = text.replace(old, new, 1)
+    assert changed != text
+    return "".join(difflib.unified_diff(text.splitlines(True), changed.splitlines(True), f"a/{path}", f"b/{path}"))
 
 
 @pytest.mark.parametrize("language", LANGUAGES)

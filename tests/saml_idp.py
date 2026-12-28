@@ -67,7 +67,10 @@ def sign(xml: str, key: str) -> str:
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "key.pem").write_text(key)
         (Path(d) / "in.xml").write_text(xml)
-        done = subprocess.run(["xmlsec1", "--sign", "--privkey-pem", f"{d}/key.pem",
+        # Since 1.3 the program uses a key without a name only when told so.
+        version = subprocess.run(["xmlsec1", "--version"], capture_output=True, text=True, check=True).stdout.split()[1]
+        lax = ["--lax-key-search"] if tuple(map(int, version.split(".")[:2])) >= (1, 3) else []
+        done = subprocess.run(["xmlsec1", "--sign", *lax, "--privkey-pem", f"{d}/key.pem",
                                "--id-attr:ID", "urn:oasis:names:tc:SAML:2.0:assertion:Assertion", f"{d}/in.xml"],
                               capture_output=True, text=True, check=True)
         return done.stdout

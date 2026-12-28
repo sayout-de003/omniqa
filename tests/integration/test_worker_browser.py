@@ -81,7 +81,7 @@ class Site(http.server.BaseHTTPRequestHandler):
               <button>After the trap</button>""")
         elif path == "/theme":
             self.page("""nonav<h1>Theme</h1><style>body{background:#fff;color:#111}@media(prefers-color-scheme:dark){body{background:#111;color:#222}}
-              @keyframes m{to{transform:translateX(200px)}}#mv{width:20px;height:20px;background:red;animation:m 1s infinite alternate}
+              @keyframes m{to{transform:translateX(200px)}}#mv{width:60px;height:20px;background:red;animation:m 1s infinite alternate}
               .o{position:absolute;top:150px;left:20px}</style><div id=mv></div><div id=card>Card text</div>
               <p class=o>First text here</p><p class=o>Other text here</p>""")
         elif path == "/expired":
