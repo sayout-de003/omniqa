@@ -27,6 +27,10 @@ class Doc:
         self.raw = raw
         server = next((x.get("url", "") for x in raw.get("servers") or [] if isinstance(x, dict)), "") or raw.get("basePath") or ""
         self.prefix = urlsplit(server).path.rstrip("/")
+        # A document that never mentions security says nothing about who may call it. That is not the same as public.
+        self.states_security = "security" in raw or any(
+            isinstance(op, dict) and "security" in op for item in (raw.get("paths") or {}).values() if isinstance(item, dict)
+            for op in item.values())
 
     def deref(self, node: Any) -> Any:
         for _ in range(10):
@@ -117,6 +121,7 @@ class Op:
         self.params = [p for p in map(doc.deref, [*(item.get("parameters") or []), *(raw.get("parameters") or [])]) if isinstance(p, dict)]
         security = raw.get("security", doc.raw.get("security")) or []
         self.secured = bool(security) and {} not in security
+        self.as_someone = self.secured or not doc.states_security  # sent with a sign-in where there is one
         body = doc.deref(raw.get("requestBody") or {})
         self.body = ((body.get("content") or {}).get("application/json") or {}).get("schema")
         if self.body is None:  # Swagger 2.0
@@ -159,13 +164,13 @@ def openapi_scenarios(f: "Facts") -> Iterator[ScenarioSpec]:
         role = next(iter(f.admins), None) if is_admin(op.path) else next(iter(ordinary or f.roles), None)
         if op.secured and role is None:
             continue
-        yield from _operation(op, role if op.secured else None, ordinary)
+        yield from _operation(op, role if op.as_someone else None, ordinary)
     methods: dict[str, list[Op]] = {}
     for op in ops:
         methods.setdefault(op.path, []).append(op)
     for group in methods.values():
         secured = any(o.secured for o in group)
-        role = (next(iter(f.admins), None) if is_admin(group[0].path) else next(iter(ordinary or f.roles), None)) if secured else None
+        role = (next(iter(f.admins), None) if is_admin(group[0].path) else next(iter(ordinary or f.roles), None)) if group[0].as_someone or secured else None
         if role or not secured:
             yield from _wrong_method(group[0], {o.method for o in group}, role)
     by_name = {o.name: o for o in ops}
@@ -309,7 +314,7 @@ def _lifecycle(create: Op, ops: dict[str, Op], f: "Facts", ordinary: list[str]) 
     item = next((o.path for o in ops.values() if o.method == "GET" and re.fullmatch(re.escape(create.path.rstrip("/")) + r"/\{[^}]+\}", o.path)), None)
     if not id_field or not item or not isinstance(body, dict):
         return
-    role = (next(iter(f.admins), None) if is_admin(create.path) else next(iter(ordinary or f.roles), None)) if create.secured else None
+    role = (next(iter(f.admins), None) if is_admin(create.path) else next(iter(ordinary or f.roles), None)) if create.as_someone else None
     if create.secured and role is None:
         return
     url = re.sub(r"\{[^}]+\}", "{{vars.id}}", create.doc.prefix + item)

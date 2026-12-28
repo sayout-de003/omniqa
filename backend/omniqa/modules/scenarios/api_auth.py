@@ -33,7 +33,7 @@ def _documented(b: DiscoveryBundle) -> ApiAuth | None:
     bearer = any((s.get("type") == "http" and str(s.get("scheme", "")).lower() == "bearer")
                  or (s.get("type") == "apiKey" and s.get("in") == "header" and str(s.get("name", "")).lower() == "authorization")
                  for s in found)
-    return _operation(doc, b) if bearer else None
+    return _operation(doc, b) if bearer or not found else None  # many documents leave the scheme out
 
 
 def _address(url: str, doc: Any, b: DiscoveryBundle) -> str:

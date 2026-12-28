@@ -7,9 +7,12 @@ from pathlib import Path
 import jsonschema
 import pytest
 from omniqa.core.errors import Invalid
+from omniqa.modules.scenarios.api_auth import api_auth
 from omniqa.modules.scenarios.collections import read
-from omniqa.modules.scenarios.generators import generate
+from omniqa.modules.scenarios.generators import Facts, generate
+from omniqa.modules.scenarios.openapi import openapi_scenarios
 from omniqa.modules.scenarios.violations import cases, core, query_cases
+from omniqa_contracts.discovery import DiscoveryBundle
 
 sys.path.insert(0, str(Path(__file__).parent))
 from intelligence_fixtures import OPENAPI, discovery  # noqa: E402
@@ -168,3 +171,27 @@ def test_other_files_are_refused():
     for document, form in (({}, "auto"), ({"log": {}}, "har"), ({"item": 3}, "postman")):
         with pytest.raises(Invalid):
             run(document, form=form)
+
+
+def test_a_document_that_does_not_mention_security_is_not_public():
+    ok = {"responses": {"200": {"content": {"application/json": {"schema": {"type": "object"}}}}}}
+    token = {"requestBody": {"content": {"application/json": {"schema": {"type": "object", "required": ["email", "password"], "properties": {
+        "email": {"type": "string"}, "password": {"type": "string"}}}}}}, "responses": {"200": {"content": {"application/json": {
+            "schema": {"type": "object", "properties": {"access_token": {"type": "string"}}}}}}}}
+
+    def scenarios(doc, roles=("staff",)):
+        bundle = DiscoveryBundle(base_url="https://a.test", login_ok=dict.fromkeys(roles, True), openapi={"openapi": "3.1.0", **doc})
+        return bundle, {s.key: s for s in openapi_scenarios(Facts(bundle))}
+
+    paths = {"/items": {"get": ok}, "/token": {"post": token}}
+    bundle, silent = scenarios({"paths": paths})
+    assert silent["api.GET /items.contract"].steps[0].do.auth_role == "staff"
+    assert "api.GET /items.anonymous" not in silent  # nobody said that it must refuse strangers
+    found = api_auth(bundle)
+    assert (found.token_url, found.username_field, found.token_path) == ("/token", "email", "access_token")
+    # One operation that states its security makes the silence of the others mean public.
+    _, stated = scenarios({"paths": {**paths, "/me": {"get": {**ok, "security": [{"bearer": []}]}}}})
+    assert stated["api.GET /items.contract"].steps[0].do.auth_role is None
+    assert stated["api.GET /me.contract"].steps[0].do.auth_role == "staff"
+    _, nobody = scenarios({"paths": paths}, roles=())
+    assert nobody["api.GET /items.contract"].steps[0].do.auth_role is None
