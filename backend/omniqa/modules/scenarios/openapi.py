@@ -369,7 +369,7 @@ def _lifecycle(create: Op, ops: dict[str, Op], f: "Facts", ordinary: list[str]) 
     if delete:
         yield spec(f"{key}.delete", f"{name} API: a deleted record is gone", T.DATA_INTEGRITY,
                    [*made, request("DELETE", url, "Delete it", no_5xx(S.CRITICAL), check("http_status", "The delete succeeds", "specified", S.HIGH, op="lt", number=300), auth_role=role),
-                    request("GET", url, "Read it again", check("http_status", "The record is gone", severity=S.HIGH, one_of=[404, 410]), auth_role=role)], **common)
+                    request("GET", url, "Read it again", check("http_status", "The record is gone", severity=S.HIGH, one_of=[404, 410]), auth_role=role)], destructive=True, **common)
     others = [r for r in ordinary if r != role]
     if create.secured and others and re.search(r"order|profile|account|invoice|message|payment|address|document|ticket|note", create.path, re.I):
         yield spec(f"{key}.other_user", f"{name} API: another user cannot read the record", T.AUTHORIZATION,

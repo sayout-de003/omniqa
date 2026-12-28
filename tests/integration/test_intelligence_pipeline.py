@@ -156,9 +156,16 @@ def test_selection_respects_policy_and_says_what_it_left_out(org):
         assert len(scenarios.select_for_run(db, run_id)) > len(picked)
 
         # An environment that allows destructive tests has approved them, exactly as when the job is sent out.
-        without = scenarios.select_for_run(db, run_id)
+        removes = next(s for s in specs if s.adapter == "browser").model_copy(update={"key": "form./gadgets.delete", "destructive": True})
+        scenarios.store_generated(db, organization_id=org.org_id, project_id=org.project_id, specs=[removes])
+
+        def keys():
+            return {db.get(m.ScenarioVersion, v).spec["key"] for v in scenarios.select_for_run(db, run_id)}
+
+        assert removes.key not in keys()
+        assert db.get(m.TestRun, run_id).summary["selection"]["skipped"]["destructive_needs_approval"] == 1
         env.allow_destructive = True
-        assert set(without) < set(scenarios.select_for_run(db, run_id))
+        assert removes.key in keys()
 
 
 def test_failure_becomes_a_confirmed_bug_only_after_it_is_reproduced(org, client):
