@@ -754,7 +754,7 @@ class SsoFlow(Base, TenantRow):
     expires_at: Mapped[datetime]
     answered_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
-    claims: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # SAML: the checked answer, until the browser is back
+    claims: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))  # SAML: the checked answer, until the browser is back
 
 
 class ScimToken(Base, TenantRow):

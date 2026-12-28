@@ -42,8 +42,9 @@ def test_a_correct_response_is_accepted():
     {"name_format": "transient"}, {"subject": ""},
 ], ids=lambda c: next(f"{k}={v}" for k, v in c.items()))
 def test_a_correctly_signed_response_with_wrong_content_is_refused(change):
-    with pytest.raises(SsoError):
+    with pytest.raises(SsoError) as e:
         read(sign(make(**change), key_and_cert()[0]))
+    assert "SignatureError" not in e.value.message  # refused for its content
 
 
 @signed

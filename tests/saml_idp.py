@@ -16,8 +16,13 @@ RSA_SHA256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
 SHA256 = "http://www.w3.org/2001/04/xmlenc#sha256"
 
 
-@lru_cache
 def key_and_cert(name: str = "idp", *, bits: int = 2048, days: int = 30) -> tuple[str, str]:
+    """The same name gives the same key, also when the name is left out."""
+    return _key_and_cert(name, bits, days)
+
+
+@lru_cache
+def _key_and_cert(name: str, bits: int, days: int) -> tuple[str, str]:
     key = rsa.generate_private_key(65537, bits)
     who = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, name)])
     t = datetime.now(UTC)
