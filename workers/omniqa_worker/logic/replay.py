@@ -78,11 +78,18 @@ class Builder:
 
     def build(self) -> ScenarioSpec:
         b, last = self.breach, self.calls[self.breach.uid]
+        done: set[tuple] = set()
         for c in self.plan:
             if c.uid == last.uid:
                 break
             fine = c.uid in self.trace.succeeded
-            self.call(c, *([self.check("http_status", "The step works", op="lt", number=400, oracle="heuristic")] if fine else []), setup=fine)
+            # A repaired application may refuse the same request on the same record a second time. That must not block.
+            same = (c.action.method, c.action.path, *sorted(c.refs.items()))
+            needed = fine and (not c.refs or c.action.gives or same not in done)
+            done.add(same)
+            works = self.check("count_success", "The step works", op="gte", number=1, oracle="heuristic") if c.twice == "together" else \
+                self.check("http_status", "The step works", op="lt", number=400, oracle="heuristic")
+            self.call(c, *([works] if needed else []), setup=bool(needed))
             if c.twice == "again":
                 self.call(c)
             if fine:

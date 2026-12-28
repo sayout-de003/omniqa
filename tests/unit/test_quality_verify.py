@@ -170,6 +170,16 @@ def test_a_confirmed_rule_can_allow_what_was_reported():
     assert verify.allowed_by_rule(s, lead(r), [rule(kind="permission", status="confirmed", definition=allow["definition"] | {"roles": ["admin"]})]).passed is True
 
 
+def test_requests_of_one_moment_are_judged_as_themselves():
+    def send(url, role="ann"):
+        return {"action": "http_request", "method": "POST", "url": url, "auth_role": role}
+
+    s = spec({"do": send("/orders", "admin")}, {"do": {"action": "together", "requests": [send("/seats")] * 2}},
+             {"do": {"action": "together", "requests": [send("/seats"), send("/rooms")]}}, adapter="api")
+    assert verify._request(s, 1).url == "/seats" and verify.role_at(s, 1) == "ann"
+    assert verify._request(s, 2) is None  # it is not known which of the two the check is about
+
+
 @pytest.mark.parametrize(("definition", "allowed"), [
     ({"field": "quantity", "maximum": 100}, True), ({"field": "quantity", "maximum": 50}, False), ({"field": "price", "maximum": 100}, False),
     ({"field": "quantity", "maximum": 100, "of": "length"}, False), ({"field": "quantity", "maximum": 99, "exclusive": True}, False)])

@@ -76,7 +76,7 @@ def test_limits_in_zod_and_in_a_check_constraint(read):
         );
     """})
     assert {("parcel", "weight", "value", 1, 30, False), ("parcel", "label", "length", None, 40, False), ("ticket", "seats", "value", 1, 8, False)} <= limits(rules)
-    assert ("ticket", ["code"]) in {(d.entity, d.fields) for d in of(rules, "unique")}
+    assert ("ticket", ["code"]) in [(d.entity, d.fields) for d in of(rules, "unique")]
 
 
 def test_a_guard_that_refuses_is_a_limit(read):

@@ -75,7 +75,7 @@ def test_every_logic_error_is_found_and_becomes_a_scenario_that_shows_it(fault):
         shown = execute(broken_place, spec)
         assert shown.status == "failed", shown.summary
         repaired = execute(fine_place, spec)
-        assert repaired.status == "passed", repaired.summary
+        assert repaired.status == "passed", (repaired.summary, [(s.title, s.setup, s.do.model_dump(exclude_defaults=True)) for s in spec.steps])
 
 
 def test_a_correct_application_gives_no_violation():

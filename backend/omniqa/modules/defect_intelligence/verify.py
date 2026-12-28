@@ -35,6 +35,7 @@ from omniqa_contracts.scenario import (
     ScenarioSpec,
     Select,
     UseSession,
+    http_requests,
 )
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -407,15 +408,26 @@ def role_at(spec: ScenarioSpec, index: int) -> str:
             role = sessions.setdefault(name, shared)
         elif isinstance(s.do, Login):
             role = sessions[name] = s.do.role
-    do = spec.steps[index].do if index < len(spec.steps) else None
-    if isinstance(do, HttpRequest) and spec.adapter == "api":
-        role = do.auth_role
+    sent = http_requests(spec.steps[index].do) if index < len(spec.steps) else []
+    if sent and spec.adapter == "api":
+        role = sent[0].auth_role
     return role or "guest"
+
+
+def _request(spec: ScenarioSpec, index: int, pages: bool = False) -> HttpRequest | Navigate | None:
+    """The last request up to a step. Of requests sent at one moment the first, unless they go to different operations:
+    then nothing says which of them the check is about."""
+    for s in reversed(spec.steps[:index + 1]):
+        if pages and isinstance(s.do, Navigate):
+            return s.do
+        if sent := http_requests(s.do):
+            return sent[0] if len({(x.method, urlsplit(x.url).path, x.auth_role) for x in sent}) == 1 else None
+    return None
 
 
 def allowed_by_rule(spec: ScenarioSpec, lead: AssertionResult, rules: Iterable[BusinessRule]) -> Check:
     """Looks for a rule that a person confirmed and that describes exactly the behaviour which was reported."""
-    do = next((s.do for s in reversed(spec.steps[:lead.step_index + 1]) if isinstance(s.do, HttpRequest | Navigate)), None)
+    do = _request(spec, lead.step_index, pages=True)
     operation = (endpoint_key(do.method if isinstance(do, HttpRequest) else "GET", urlsplit(do.url).path) if do else "")
     fill = next((s.do for s in reversed(spec.steps[:lead.step_index + 1]) if isinstance(s.do, Fill)), None)
     for r in rules:
@@ -469,7 +481,7 @@ def documented(spec: ScenarioSpec, lead: AssertionResult, openapi: dict[str, Any
     got = _number(lead.actual)
     if lead.assertion.kind != "http_status" or lead.assertion.oracle != "heuristic" or got is None or not 400 <= got < 500 or not openapi:
         return None
-    do = next((s.do for s in reversed(spec.steps[:lead.step_index + 1]) if isinstance(s.do, HttpRequest)), None)
+    do = _request(spec, lead.step_index)
     paths = openapi.get("paths")
     hit = match(urlsplit(do.url).path, paths) if do and isinstance(paths, dict) else None
     operation = paths[hit[0]].get(do.method.lower()) if hit and isinstance(paths[hit[0]], dict) else None
