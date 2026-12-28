@@ -25,7 +25,7 @@ from .enums import (
     FailureClassification,
     Operation,
 )
-from .scenario import Assertion, ScenarioSpec
+from .scenario import Assertion, ScenarioSpec, Target
 
 PROTOCOL_VERSION = "1.0"
 
@@ -86,6 +86,7 @@ class JobPolicy(BaseModel):
 class RepositorySource(BaseModel):
     clone_url: str | None = None
     token: str | None = Field(None, repr=False)
+    git_user: str = Field("x-access-token", description="Git user name that goes with the token")
     branch: str | None = None
     commit_sha: str | None = None
     local_path: str | None = None
@@ -94,17 +95,33 @@ class RepositorySource(BaseModel):
 class DiscoverInput(BaseModel):
     base_url: str
     roles: list[str] = Field([], description="Explored in this order, always after guest")
-    mode: str = "autonomous"
-    focus_urls: list[str] = []
+    mode: str = Field("autonomous", description="autonomous, guided, targeted, risk, regression or post_deploy")
+    focus_urls: list[str] = Field([], description="guided: only these and what they link to. Otherwise extra starting points")
+    focus_routes: list[str] = Field([], description="targeted: route prefixes that belong to the chosen features")
+    priority_routes: dict[str, float] = Field({}, description="route -> 0..1, from feature risk, past defects or changed files")
+    known_routes: list[str] = Field([], description="post_deploy: routes seen before. Any other route is new")
     exclude_patterns: list[str] = []
     openapi_url: str | None = None
+    graphql_url: str | None = Field(None, description="None = look at the usual addresses and at observed traffic")
+
+
+class ApiAuth(BaseModel):
+    """How the application's API signs people in, as its specification or observed traffic states it."""
+
+    token_url: str
+    body: Literal["json", "form"] = "json"
+    username_field: str = "username"
+    password_field: str = "password"  # noqa: S105 - a field name
+    token_path: str | None = Field(None, description="Dotted JSON path; None = look in the usual places")
 
 
 class ExecuteScenarioInput(BaseModel):
     base_url: str
+    api_auth: ApiAuth | None = Field(None, description="Used for http_request steps unless the account has its own api_login_url")
     scenario: ScenarioSpec
     scenario_execution_id: str
     record_video: bool = False
+    browser: Literal["chromium", "firefox", "webkit"] | None = Field(None, description="None = the worker's own browser")
 
 
 class AuditInput(BaseModel):
@@ -112,8 +129,13 @@ class AuditInput(BaseModel):
     urls: list[str]
     role: str | None = None
     checks: list[str] = ["accessibility", "visual", "security_headers", "performance", "layout"]
-    baselines: dict[str, str] = Field({}, description="'<url>|<viewport>' -> evidence id of the approved baseline")
+    baselines: dict[str, str] = Field({}, description="'<url>|<view>' -> evidence id of the approved baseline. A view is "
+                                      "'<w>x<h>', then ';dark', ';reduced-motion' or ';c-<hash>' for a variant or component")
     mask_selectors: list[str] = []
+    components: list[str] = Field([], description="CSS selectors, each compared on its own")
+    color_schemes: list[Literal["light", "dark"]] = ["light"]
+    reduced_motion: bool = Field(False, description="Also check the page for visitors who asked for less motion")
+    dialog_openers: dict[str, list[Target]] = Field({}, description="url -> controls that opened a dialog while exploring")
     viewports: list[tuple[int, int]] = [(1280, 800), (390, 844)]
 
 
@@ -128,6 +150,9 @@ class ReplayTarget(BaseModel):
     port: int = Field(ge=1, le=65535)
     ready_path: str = "/"
     scenario: ScenarioSpec
+    setup_commands: list[list[str]] = Field([], description="Run once before the start, for example a build or a migration")
+    environment: dict[str, str] = Field({}, description="Not secret. For the application and its setup only")
+    api_auth: ApiAuth | None = Field(None, description="As in ExecuteScenarioInput, with a path as token_url")
 
 
 class RepairVerifyInput(BaseModel):
@@ -139,6 +164,13 @@ class RepairVerifyInput(BaseModel):
 
 
 class MobileScenarioInput(ExecuteScenarioInput):
+    platform: Literal["android", "ios"]
+    app_id: str = Field(description="Android package or iOS bundle id")
+    build_evidence_id: str | None = Field(None, description="APK or zipped .app to install; None = already installed")
+    device: str | None = Field(None, description="Emulator, simulator or device id; None = the worker's default")
+
+
+class MobileDiscoverInput(BaseModel):
     platform: Literal["android", "ios"]
     app_id: str = Field(description="Android package or iOS bundle id")
     build_evidence_id: str | None = Field(None, description="APK or zipped .app to install; None = already installed")
@@ -275,6 +307,8 @@ class RepairVerifyResult(BaseModel):
     new_failures: list[str] = []
     fixed: list[str] = []
     replay: ScenarioResult | None = Field(None, description="None = the original failure was not repeated on the patch")
+    replay_before: ScenarioResult | None = Field(None, description="The same scenario without the patch, where it should fail")
+    replay_note: str = Field("", description="Why the scenario was not repeated, or only in part")
     sandbox: str = Field("", description="Isolation backend that was used")
     error: str | None = None
 
@@ -307,6 +341,7 @@ INPUT_MODELS: dict[Operation, type[BaseModel]] = {
     Operation.REPAIR_VERIFY: RepairVerifyInput,
     Operation.CONNECTION_CHECK: ConnectionCheckInput,
     Operation.MOBILE_EXECUTE_SCENARIO: MobileScenarioInput,
+    Operation.MOBILE_DISCOVER: MobileDiscoverInput,
     Operation.DATABASE_CHECK: DatabaseCheckInput,
     Operation.PERFORMANCE_LOAD: LoadInput,
     Operation.SECURITY_SCAN: SecurityScanInput,

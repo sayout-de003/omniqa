@@ -403,7 +403,7 @@ def test_webhook_checks_the_signature_and_starts_one_run(client, make_org, monke
     from pydantic import SecretStr
 
     monkeypatch.setattr(get_settings(), "github_webhook_secret", SecretStr("hook-secret"))
-    monkeypatch.setattr("omniqa.modules.ci.service.publish_to_github", lambda *_: True)
+    monkeypatch.setattr("omniqa.modules.ci.service.publish_result", lambda *_: True)
     o = make_org()
     with tenant_session(o.org_id) as db:
         i = m.Integration(organization_id=o.org_id, kind="github", state="connected", external_id=o.org_id)

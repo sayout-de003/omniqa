@@ -19,8 +19,20 @@ FRAMEWORKS = {  # (ecosystem, package) -> name
     ("npm", "prisma"): "Prisma", ("npm", "@prisma/client"): "Prisma", ("npm", "mongoose"): "Mongoose",
     ("npm", "sequelize"): "Sequelize", ("npm", "fastify"): "Fastify", ("npm", "jest"): "Jest",
     ("npm", "vitest"): "Vitest", ("npm", "@playwright/test"): "Playwright", ("pypi", "pytest"): "pytest",
-    ("composer", "laravel/framework"): "Laravel", ("go", "github.com/gin-gonic/gin"): "Gin",
-    ("cargo", "axum"): "Axum", ("cargo", "actix-web"): "Actix Web",
+    ("composer", "laravel/framework"): "Laravel", ("composer", "symfony/framework-bundle"): "Symfony",
+    ("composer", "doctrine/orm"): "Doctrine", ("composer", "phpunit/phpunit"): "PHPUnit", ("composer", "pestphp/pest"): "Pest",
+    ("go", "github.com/gin-gonic/gin"): "Gin", ("go", "github.com/labstack/echo"): "Echo",
+    ("go", "github.com/go-chi/chi"): "Chi", ("go", "gorm.io/gorm"): "GORM",
+    ("cargo", "axum"): "Axum", ("cargo", "actix-web"): "Actix Web", ("cargo", "diesel"): "Diesel",
+    ("cargo", "sea-orm"): "SeaORM", ("maven", "org.springframework.boot:spring-boot-starter-web"): "Spring MVC",
+    ("maven", "org.springframework.boot:spring-boot-starter-webflux"): "Spring WebFlux",
+    ("maven", "org.springframework:spring-webmvc"): "Spring MVC",
+    ("maven", "org.springframework.boot:spring-boot-starter-data-jpa"): "JPA",
+    ("maven", "org.springframework.boot:spring-boot-starter-security"): "Spring Security",
+    ("maven", "org.junit.jupiter:junit-jupiter"): "JUnit", ("maven", "junit:junit"): "JUnit",
+    ("maven", "org.springframework.boot:spring-boot-starter-test"): "JUnit",
+    ("nuget", "microsoft.entityframeworkcore"): "Entity Framework Core", ("nuget", "xunit"): "xUnit",
+    ("nuget", "nunit"): "NUnit",
 }
 _PY_IMPORTS = {"fastapi": "FastAPI", "flask": "Flask", "django": "Django", "rest_framework": "Django REST framework",
                "sqlalchemy": "SQLAlchemy", "sqlmodel": "SQLModel"}
@@ -107,7 +119,10 @@ def dependencies(repo: Repo) -> list[dict[str, str]]:
 
 
 def frameworks(repo: Repo, deps: list[dict[str, str]]) -> list[str]:
-    found = {FRAMEWORKS[k] for d in deps if (k := (d["ecosystem"], d["name"].lower())) in FRAMEWORKS}
+    # A Go module names its major version at the end: github.com/go-chi/chi/v5.
+    found = {FRAMEWORKS[k] for d in deps if (k := (d["ecosystem"], re.sub(r"/v\d+$", "", d["name"].lower()))) in FRAMEWORKS}
+    if any(p.endswith(".csproj") and "Microsoft.NET.Sdk.Web" in f.text for p, f in repo.files.items()):
+        found.add("ASP.NET Core")
     for f in repo.of("python"):
         found |= {_PY_IMPORTS[h] for m in f.modules if (h := m.split(".")[0]) in _PY_IMPORTS}
     for f in repo.of(*JS):

@@ -6,5 +6,7 @@ data:
   OMNIQA_TEMPORAL_ADDRESS: temporal-frontend.temporal:7233
   OMNIQA_PUBLIC_URL: https://omniqa.example.com
   OMNIQA_DASHBOARD_URL: https://omniqa.example.com
+  OMNIQA_TRUSTED_PROXIES: 10.0.0.0/8  # set it to the addresses of the ingress and the dashboard pods
   OMNIQA_STORAGE_BACKEND: s3
   OMNIQA_S3_BUCKET: omniqa-evidence
+  OMNIQA_METRICS_BIND: 0.0.0.0:9464  # no sign-in; network-policies.yaml decides who may read it

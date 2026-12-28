@@ -70,20 +70,10 @@ def user_can_access_installation(code: str, installation_id: str) -> bool:
     return False
 
 
-def installation_token(row: Integration, repositories: list[str] | None = None,
-                       permissions: dict[str, str] | None = None) -> str:
-    from ...adapters.github import GitHubApp
-
-    if row.kind != "github" or row.state != "connected" or not row.external_id:
-        raise Conflict("The GitHub connection is not active. Connect it again.", code="integration_not_connected")
-    return GitHubApp().installation_token(row.external_id, repositories=repositories, permissions=permissions)
-
-
 def available_repositories(row: Integration) -> list[dict]:
-    from ...adapters.github import list_repositories
+    from .connections import host_for
 
-    return [{"full_name": r["full_name"], "private": bool(r.get("private")),
-             "default_branch": r.get("default_branch") or "main"} for r in list_repositories(installation_token(row))]
+    return [r._asdict() for r in host_for(row).list_repositories()]
 
 
 def check_clone_url(url: str) -> str:
@@ -116,7 +106,8 @@ def check_local_path(agent: WorkerAgent, path: str) -> str:
 
 def repository_source(db: Session, repository_id: str, *, commit_sha: str | None = None,
                       branch: str | None = None) -> RepositorySource:
-    """Where a worker gets the code. A GitHub token is made for this call: read-only, one repository, one hour."""
+    """Where a worker gets the code. A GitHub token is made for this call: read-only, one repository, one hour.
+    GitLab and Bitbucket cannot narrow a token, so the worker gets the connection's own current one."""
     repo = db.get(Repository, repository_id)
     if repo is None:
         raise NotFound("Repository not found")
@@ -125,11 +116,11 @@ def repository_source(db: Session, repository_id: str, *, commit_sha: str | None
         return RepositorySource(local_path=repo.full_name, **common)
     if repo.provider == "git":
         return RepositorySource(clone_url=repo.full_name, **common)
-    row = db.get(Integration, repo.integration_id) if repo.integration_id else None
-    if row is None:
-        raise Conflict("The GitHub connection was removed. Connect it again.", code="integration_not_connected")
-    token = installation_token(row, [repo.full_name.split("/", 1)[1]], {"contents": "read", "metadata": "read"})
-    return RepositorySource(clone_url=f"{get_settings().github_web_url}/{repo.full_name}.git", token=token, **common)
+    from .connections import repository_host
+
+    host = repository_host(db, repo)
+    return RepositorySource(clone_url=host.clone_url(repo.full_name), token=host.clone_token(repo.full_name),
+                            git_user=host.git_user, **common)
 
 
 def start_check(db: Session, repo: Repository) -> TestJob:
@@ -146,11 +137,15 @@ def start_check(db: Session, repo: Repository) -> TestJob:
 
 
 def check_repository(db: Session, repo: Repository) -> str | None:
-    """GitHub is checked right here through its API; other providers need a worker. Returns the job id, if any."""
-    if repo.provider != "github":
+    """Source hosts are checked right here through their API; the rest needs a worker. Returns the job id, if any."""
+    from .connections import HOSTS, repository_host
+
+    if repo.provider not in HOSTS:
         return start_check(db, repo).id
     try:
-        repository_source(db, repo.id)
+        host = repository_host(db, repo)
+        host.clone_token(repo.full_name)
+        host.branch_sha(repo.full_name, repo.default_branch)
     except AppError as e:
         repo.state, repo.state_detail = "insufficient_permissions", e.message
     else:

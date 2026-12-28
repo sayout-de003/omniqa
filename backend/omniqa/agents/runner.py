@@ -5,6 +5,7 @@ import re
 from typing import Any, TypeVar
 
 import structlog
+from omniqa_contracts import tracing
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
@@ -63,11 +64,12 @@ def run_agent(db: Session, contract: AgentContract, context: dict[str, Any], *, 
     result, error, tokens_in, tokens_out, model = None, "", 0, 0, ""
     for _ in range(contract.max_attempts):
         try:
-            reply = provider.complete(
-                model_class=contract.model_class, system=contract.system, user=f"<data>\n{data}\n</data>",
-                schema=contract.output.model_json_schema(), max_output_tokens=contract.max_output_tokens,
-                timeout=contract.timeout_seconds,
-            )
+            with tracing.span("llm.request", omniqa_purpose=contract.name):
+                reply = provider.complete(
+                    model_class=contract.model_class, system=contract.system, user=f"<data>\n{data}\n</data>",
+                    schema=contract.output.model_json_schema(), max_output_tokens=contract.max_output_tokens,
+                    timeout=contract.timeout_seconds,
+                )
         except LLMError as e:
             tokens_in, tokens_out, error = tokens_in + e.input_tokens, tokens_out + e.output_tokens, str(e)
             if e.retryable:

@@ -1,19 +1,22 @@
-"""Quality gate, GitHub webhooks and results on commits and pull requests."""
+"""Quality gate, webhooks of source hosts, and results on commits and pull requests."""
 
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import structlog
 from omniqa_contracts.enums import RunStatus
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ...core.config import get_settings
-from ...core.errors import AppError
+from ...core.errors import AppError, Conflict, Forbidden
 from ...core.tenancy import system_session, tenant_session
 from ...db import models as m
+from . import events
 
 log = structlog.get_logger()
+MAX_WAITING_FORKS = 20  # per repository: strangers can open pull requests
 
 DEFAULT_GATE: dict[str, Any] = {
     "critical_scenarios_pass": True, "no_open_critical_findings": True, "no_new_high_security_findings": True,
@@ -82,7 +85,7 @@ def evaluate_gate(db: Session, run: m.TestRun, status: str) -> dict[str, Any]:
     return {"passed": all(r["passed"] for r in rules), "rules": rules}
 
 
-# ---------------------------------------------------------------- results on GitHub
+# ---------------------------------------------------------------- results at the source host
 def result_markdown(run: m.TestRun, url: str) -> str:
     n = run.summary.get("executions", {})
     lines = [f"**{n.get('passed', 0)} passed, {n.get('failed', 0)} failed, {n.get('flaky', 0)} flaky, "
@@ -101,124 +104,206 @@ def _plain(text: str) -> str:
     return "".join("\\" + c if c in "\\`*_[]<>|#!" else c for c in text)[:600]
 
 
-def publish_to_github(org_id: str, run_id: str) -> bool:
-    """Check run on the commit and one comment, updated in place, on the pull request."""
-    from ...adapters import github
+def publish_result(org_id: str, run_id: str) -> bool:
+    """A status on the commit and one comment, updated in place, on the pull or merge request."""
     from ...workflows.activities import run_url
+    from ..integrations.connections import HOSTS, repository_host
 
     with tenant_session(org_id) as db:
         run = db.get_one(m.TestRun, run_id)
         repo = db.get(m.Repository, run.repository_id) if run.repository_id else None
-        integration = db.get(m.Integration, repo.integration_id) if repo and repo.integration_id else None
-        if not repo or repo.provider != "github" or not integration or integration.state not in ("connected", "ready"):
+        if repo is None or repo.provider not in HOSTS or not run.commit_sha:
             return False
-        if run.trigger not in ("commit", "pull_request", "api") or not run.commit_sha:
+        if run.trigger not in ("commit", "pull_request", "api", "deployment"):
             return False
-        full_name, installation = repo.full_name, integration.external_id
+        try:
+            host = repository_host(db, repo, write=True)
+        except (Conflict, Forbidden) as e:  # disconnected, or connected for reading only
+            log.info("result_not_published", run_id=run_id, code=e.code)
+            return False
         ended = run.status in ("completed", "partial", "failed", "cancelled")
         passed = run.gate.get("passed")
-        conclusion = None if not ended else "cancelled" if run.status == "cancelled" else (
-            "success" if passed else "failure" if passed is False else "neutral")
+        state = "running" if not ended else "cancelled" if run.status == "cancelled" else (
+            "passed" if passed else "failed" if passed is False else "neutral")
         url, text = run_url(run), result_markdown(run, run_url(run))
-        sha, pull = run.commit_sha, run.pull_request
-    token = github.GitHubApp().installation_token(installation, repositories=[full_name.split("/")[-1]],
-                                                  permissions={"checks": "write", "pull_requests": "write"})
-    github.create_check_run(token, full_name, head_sha=sha, name="OmniQA", conclusion=conclusion, details_url=url,
-                            title="Quality gate" if ended else "Tests are running", summary=text if ended else "")
+        title = f"Quality gate {state}" if ended else run.status_detail or "Tests are running"
+        full_name, sha, pull = repo.full_name, run.commit_sha, run.pull_request
+        # GitLab and Bitbucket attach the status to a branch of this repository, which a fork's branch is not.
+        branch = None if run.config.get("untrusted") else run.branch
+    failure = None
+    try:
+        host.set_status(full_name, sha, state, title=title, summary=text if ended else title, url=url, branch=branch)
+    except AppError as e:  # the comment is still worth trying
+        failure = e
     if ended and pull:
-        github.upsert_pr_comment(token, full_name, pull, marker="<!-- omniqa-result -->", body="### OmniQA\n\n" + text)
+        host.upsert_comment(full_name, pull, "omniqa-result", "### OmniQA\n\n" + text)
+    if failure:
+        raise failure
     return True
 
 
 # ---------------------------------------------------------------- webhooks
 def handle_webhook(event: str, payload: dict[str, Any]) -> list[str]:
-    """Returns the ids of runs that were created. The signature has been checked by then."""
+    """GitHub: one address for every customer. Returns the ids of runs that were created."""
     installation = str((payload.get("installation") or {}).get("id") or "")
     if not installation:
         return []
     if event == "installation":
         _installation_changed(installation, payload.get("action", ""))
         return []
-    target = _target(event, payload)
-    if not target:
+    found = events.github(event, payload)
+    if not found:
         return []
     Link, R = m.Integration, m.Repository
     with system_session() as db:
         repos = db.execute(select(R.organization_id, R.id).join(Link, Link.id == R.integration_id).where(
             Link.kind == "github", Link.external_id == installation, Link.state.in_(["connected", "ready"]),
-            R.provider == "github", R.full_name == payload["repository"]["full_name"])).all()
-    if repos and target.get("base"):
-        target["files"] = _changed_files(installation, payload["repository"]["full_name"], target)
+            R.provider == "github", R.full_name == found[0].repository)).all()
     created = []
     for org_id, repository_id in repos:
         try:
-            run_id = _start(org_id, repository_id, target)
+            created += handle_events(org_id, repository_id, found)
         except AppError as e:  # one tenant's exhausted quota must not stop the others
             log.warning("webhook_run_refused", repository_id=repository_id, error=e.message)
+    return created
+
+
+def handle_events(org_id: str, repository_id: str, found: list[events.Event]) -> list[str]:
+    """Events of one connected repository. Safe to repeat: services deliver a webhook more than once."""
+    from ..repair.service import pull_request_changed
+
+    created = []
+    for e in found:
+        if e.kind in ("closed", "reopened"):
+            with tenant_session(org_id) as db:
+                pull_request_changed(db, repository_id, branch=e.branch, number=e.pull, fork=e.fork,
+                                     status="pr_open" if e.kind == "reopened" else "merged" if e.merged else "closed", commit=e.sha)
+                if e.kind == "closed" and e.fork:
+                    _cancel_waiting(db, repository_id, e.pull)
             continue
+        run_id = _start(org_id, repository_id, e)
         if run_id:
             created.append(run_id)
     return created
 
 
-def _changed_files(installation: str, full_name: str, t: dict[str, Any]) -> list[str]:
-    """Without the list every scenario runs, so a failure here costs time and hides nothing."""
-    from ...adapters import github
+def _complete(org_id: str, repository_id: str, e: events.Event) -> None:
+    """Asks the source host for what the webhook does not say. Without a list of changed files every scenario runs, so a
+    failure here costs time and hides nothing."""
+    from ..integrations.connections import repository_host
 
     try:
-        token = github.GitHubApp().installation_token(installation, repositories=[full_name.split("/")[-1]],
-                                                      permissions={"contents": "read"})
-        files = github.changed_files(token, full_name, t["base"], t["sha"])
-        return files if len(files) < 300 else []  # GitHub cuts the list at 300; a partial one would skip scenarios
-    except (AppError, httpx.HTTPError) as e:
-        log.warning("changed_files_unavailable", error_type=type(e).__name__)
-        return []
+        with tenant_session(org_id) as db:
+            repo = db.get_one(m.Repository, repository_id)
+            host, name = repository_host(db, repo), repo.full_name
+        e.sha = host.full_sha(name, e.sha)
+        if not e.files and (e.base or e.pull) and e.kind != "deployment":
+            e.files = host.changed_files(name, e.base, e.sha, e.pull)
+    except (AppError, httpx.HTTPError, KeyError, TypeError) as x:
+        log.warning("changed_files_unavailable", error_type=type(x).__name__)
 
 
-def _target(event: str, p: dict[str, Any]) -> dict[str, Any] | None:
-    if event == "pull_request" and p.get("action") in ("opened", "synchronize", "reopened"):
-        pr = p["pull_request"]
-        # Code from a fork is not analyzed on its own: anyone could open one.
-        if (pr["head"].get("repo") or {}).get("full_name") != p["repository"]["full_name"]:
-            return None
-        return {"trigger": "pull_request", "sha": pr["head"]["sha"], "branch": pr["head"]["ref"], "pull": p["number"],
-                "files": [], "base": (pr.get("base") or {}).get("sha")}
-    if event == "push" and str(p.get("ref", "")).startswith("refs/heads/") and not p.get("deleted"):
-        files = {f for c in p.get("commits", []) for k in ("added", "modified", "removed") for f in c.get(k, [])}
-        return {"trigger": "commit", "sha": p["after"], "branch": p["ref"].removeprefix("refs/heads/"), "pull": None,
-                "files": sorted(files)[:5000]}
-    return None
+def deployment_environment(environments: list[m.Environment], e: events.Event) -> m.Environment | None:
+    """By name, else by host. No guess: testing another environment than the deployed one would mislead."""
+    name = e.environment.strip().lower()
+    for env in environments:
+        if name and env.name.strip().lower() == name:
+            return env
+    host = urlsplit(e.environment_url).netloc.lower()
+    return next((env for env in environments if host and urlsplit(env.base_url).netloc.lower() == host), None)
 
 
-def _start(org_id: str, repository_id: str, t: dict[str, Any]) -> str | None:
+def _start(org_id: str, repository_id: str, e: events.Event) -> str | None:
     from ..test_runs.service import create_run, start_workflow
 
     with tenant_session(org_id) as db:
-        repo = db.get_one(m.Repository, repository_id)
-        project = db.get_one(m.Project, repo.project_id)
-        triggers = {"pull_request": True, "commit": True, **project.quality_gate.get("triggers", {})}
-        if project.archived_at or not triggers.get(t["trigger"]):
+        repo = db.get(m.Repository, repository_id)
+        project = db.get_one(m.Project, repo.project_id) if repo else None
+        if project is None or project.archived_at or not wanted_trigger(project, e):
             return None
-        if t["trigger"] == "commit" and t["branch"] != repo.default_branch:
+        if e.kind == "commit" and e.branch != repo.default_branch:
             return None
         E = m.Environment
-        wanted = project.quality_gate.get("environment_id")
-        env = db.scalar(select(E).where(E.project_id == project.id, E.is_production.is_(False), E.state == "ready",
-                                        *([E.id == wanted] if wanted else [])).order_by(E.id))
+        ready = list(db.scalars(select(E).where(E.project_id == project.id, E.state == "ready").order_by(E.id)))
+        if e.kind == "deployment":
+            env = deployment_environment(ready, e)  # production too; create_run then waits for an approval
+        else:
+            chosen = project.quality_gate.get("environment_id")
+            env = next((x for x in ready if not x.is_production and chosen in (None, x.id)), None)
         if env is None:
-            log.info("webhook_without_environment", project_id=project.id)
+            log.info("webhook_without_environment", project_id=project.id, trigger=e.kind)
             return None
-        known = db.scalar(select(m.Scenario.id).where(m.Scenario.project_id == project.id).limit(1))
+        project_id, env_id, provider = project.id, env.id, repo.provider
+    _complete(org_id, repository_id, e)
+    with tenant_session(org_id) as db:
+        if e.fork:
+            _cancel_waiting(db, repository_id, e.pull, keep=e.sha)
+            waiting = db.scalar(select(func.count()).select_from(m.TestRun).where(*_waiting(repository_id)))
+            if waiting >= MAX_WAITING_FORKS:
+                log.warning("too_many_fork_runs_waiting", repository_id=repository_id)
+                return None
+        config: dict[str, Any] = {"changed_files": e.files}
+        if e.fork:
+            # Its code is never fetched, and jobs of this run get no accounts or other secrets (jobs.service).
+            config |= {"untrusted": True, "skip_repository": True, "checks": []}
+        if e.kind == "deployment":
+            config["exploration_mode"] = "post_deploy"
+        unique = e.delivery if e.kind == "deployment" else e.sha
         run = create_run(
-            db, organization_id=org_id, project_id=project.id, environment_id=env.id, kind="regression" if known else "full",
-            trigger=t["trigger"], config={"changed_files": t["files"]}, repository_id=repo.id, commit_sha=t["sha"],
-            branch=t["branch"], pull_request=t["pull"], created_by="github",
-            idempotency_key=f"gh:{repo.id}:{t['trigger']}:{t['sha']}")
+            db, organization_id=org_id, project_id=project_id, environment_id=env_id, kind=_kind(db, project_id),
+            trigger=e.kind, config=config, repository_id=repository_id, commit_sha=e.sha or None, branch=e.branch[:200],
+            pull_request=e.pull, created_by=provider, idempotency_key=f"gh:{repository_id}:{e.kind}:{unique}")
     start_workflow(run)
     try:
-        publish_to_github(org_id, run.id)
-    except Exception as e:  # the pending mark is a courtesy; the final result is retried by Temporal
-        log.warning("pending_check_failed", run_id=run.id, error=str(e))
+        publish_result(org_id, run.id)
+    except Exception as x:  # the pending mark is a courtesy; the final result is retried by Temporal
+        log.warning("pending_check_failed", run_id=run.id, error=type(x).__name__)
+    return run.id
+
+
+def _kind(db: Session, project_id: str) -> str:
+    known = db.scalar(select(m.Scenario.id).where(m.Scenario.project_id == project_id).limit(1))
+    return "regression" if known else "full"
+
+
+def wanted_trigger(project: m.Project, e: events.Event) -> bool:
+    triggers = {"pull_request": True, "commit": True, "fork_pull_request": True, "deployment": True,
+                **project.quality_gate.get("triggers", {})}
+    return bool(triggers.get(e.kind)) and (not e.fork or bool(triggers["fork_pull_request"]))
+
+
+def _waiting(repository_id: str) -> tuple:
+    R = m.TestRun
+    return (R.repository_id == repository_id, R.status == "queued", R.approved_by.is_(None),
+            R.config["untrusted"].astext == "true")
+
+
+def _cancel_waiting(db: Session, repository_id: str, pull: int | None, keep: str = "") -> None:
+    """A newer push replaces a fork's run that nobody has approved."""
+    from ..test_runs.service import cancel
+
+    for run in db.scalars(select(m.TestRun).where(*_waiting(repository_id), m.TestRun.pull_request == pull)):
+        if run.commit_sha != keep:
+            cancel(db, run)
+
+
+def start_deployment_run(org_id: str, endpoint_id: str, *, commit: str | None, branch: str | None, version: str | None,
+                         delivery: str) -> str | None:
+    """From a project's own deployment trigger, which names the environment."""
+    from ..test_runs.service import create_run, start_workflow
+
+    with tenant_session(org_id) as db:
+        hook = db.get_one(m.WebhookEndpoint, endpoint_id)
+        project = db.get_one(m.Project, hook.project_id)
+        if project.archived_at:
+            raise Conflict("This project is archived.")
+        repo = db.get(m.Repository, hook.repository_id) if hook.repository_id else None
+        run = create_run(
+            db, organization_id=org_id, project_id=project.id, environment_id=hook.environment_id, kind=_kind(db, project.id),
+            trigger="deployment", config={"exploration_mode": "post_deploy"} | ({"application_version": version} if version else {}),
+            repository_id=repo.id if repo else None, commit_sha=commit, branch=branch or None, created_by=hook.id,
+            idempotency_key=f"dep:{hook.id}:{delivery}")
+    start_workflow(run)
     return run.id
 
 

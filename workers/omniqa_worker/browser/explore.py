@@ -1,4 +1,4 @@
-"""Autonomous exploration.
+"""Exploration: autonomous, or steered by the run's mode (see ranking.py).
 
 Every page state is reached by replaying a short path from a URL, so an action never depends on what happened to be on
 screen. Candidate actions are ranked, each one runs once, and forms are submitted at most once per role.
@@ -9,7 +9,7 @@ import heapq
 import itertools
 import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -25,16 +25,19 @@ from omniqa_contracts.discovery import (
     Transition,
 )
 from omniqa_contracts.enums import Autonomy, EvidenceLevel, EvidenceType, Severity
+from omniqa_contracts.protocol import Account, ApiAuth
 from omniqa_contracts.scenario import Target
 from playwright.sync_api import Error as PlaywrightError
 
+from ..api_engine_graphql import find_graphql
 from ..common import absolute, route_of
 from ..errors import DeadlineExceeded, EnvironmentFailure, InfrastructureError, PolicyBlocked, TestDefect
-from ..http_client import HttpClient
+from ..http_client import Auth, HttpClient, observed_api_auth
 from ..runtime import JobContext
 from .dom import INVENTORY
 from .locate import find
-from .login import dismiss_consent, login
+from .login import dismiss_consent, login, storage_tokens
+from .ranking import MODES, Candidate, Plan, factors
 from .session import STATIC, BrowserSession, is_crash
 
 LOGOUT = re.compile(r"log[\s_-]?(out|off)|sign[\s_-]?(out|off)|abmelden|cerrar sesi", re.I)
@@ -43,8 +46,6 @@ DESTRUCTIVE = re.compile(
     r"cancel (?!$)|close account|empty|clear all|pay|purchase|buy|place order|check ?out now|transfer|refund|publish|deploy|"
     r"send|invite|approve|reject|archive)\b|🗑", re.I)
 DESTRUCTIVE_URL = re.compile(r"/(delete|remove|destroy|purge|deactivate|revoke|cancel|approve|reject)(/|\?|$)", re.I)
-IMPORTANT = re.compile(r"check|cart|order|account|profile|admin|user|setting|billing|create|new|add|edit|manage|report|"
-                       r"search|upload|import|export", re.I)
 FILE_LINK = re.compile(r"\.(pdf|zip|csv|xlsx?|docx?|png|jpe?g|gif|svg|mp4|gz|dmg|exe)$", re.I)
 SAFE_WIDGET = {"aria-expanded", "aria-haspopup"}
 OPENAPI_PATHS = ("/openapi.json", "/api/openapi.json", "/swagger.json", "/v3/api-docs", "/swagger/v1/swagger.json",
@@ -58,6 +59,7 @@ class Move:
     target: Target | None = None
     form: str = ""
     label: str = ""
+    why: dict[str, float] = field(default_factory=dict)  # ranking factors, shown in the timeline
 
 
 @dataclass
@@ -186,6 +188,17 @@ def sample_value(f: ControlInfo, unique: str) -> str:
     return value[: int(longest)] if longest.isdigit() and int(longest) else value
 
 
+def plan_of(data: Any) -> Plan:
+    if data.mode not in MODES:
+        raise TestDefect(f"Unknown exploration mode {data.mode!r}. Update this worker")
+    routes = list(data.focus_routes)
+    if data.mode in ("guided", "targeted"):
+        routes += [route_of(absolute(data.base_url, u)) for u in data.focus_urls]
+        if not data.focus_urls:
+            raise TestDefect(f"{data.mode.capitalize()} exploration needs at least one address to start from")
+    return Plan(data.mode, tuple(dict.fromkeys(routes)), data.priority_routes, frozenset(data.known_routes))
+
+
 class Explorer:
     def __init__(self, ctx: JobContext, s: BrowserSession, bundle: DiscoveryBundle):
         self.ctx, self.s, self.bundle = ctx, s, bundle
@@ -200,6 +213,7 @@ class Explorer:
         self.cov = bundle.coverage
         self.unique = secrets.token_hex(4)
         self.role = "guest"
+        self.plan = plan_of(self.input)
 
     # ---- one role
     def explore(self, role: str | None, max_actions: int, deadline_left: float) -> None:
@@ -216,6 +230,7 @@ class Explorer:
                     raise EnvironmentFailure(f"No test account is stored for the role {role}")
                 login(s, account)
                 self.bundle.login_ok[role] = True
+                self.bundle.api_auth = self.bundle.api_auth or self._api_auth(account)
             except EnvironmentFailure as e:
                 self.bundle.login_ok[role] = False
                 self.ctx.event("login.failed", str(e), role=role)
@@ -227,9 +242,11 @@ class Explorer:
         self.submitted: set[str] = set()
         self.logins = 1
         self.families: dict[str, int] = {}
-        starts = [self.s.page.url] if role else []
-        for url in [*starts, self.input.base_url, *self.input.focus_urls]:
-            self._plan(Move("goto", absolute(self.input.base_url, url), label="start"), 100, "")
+        starts = list(self.input.focus_urls)
+        if self.plan.mode not in ("guided", "targeted"):
+            starts = [*([self.s.page.url] if role else []), self.input.base_url, *starts]
+        for url in starts:
+            self._plan(Move("goto", absolute(self.input.base_url, url), label="start"), 1000, "")
         actions = 0
         stop = "nothing left to explore"
         while self.queue:
@@ -251,7 +268,7 @@ class Explorer:
             except (TestDefect, PolicyBlocked) as e:
                 self.ctx.event("explore.skipped", str(e), action=move.label)
             except EnvironmentFailure as e:
-                if not self.states and role is None:
+                if not self.states and role is None and not self.queue:
                     raise  # not even the start page works
                 self.ctx.event("explore.skipped", str(e), action=move.label)
             except PlaywrightError as e:
@@ -259,6 +276,16 @@ class Explorer:
                     raise InfrastructureError("The browser crashed") from None
                 self.ctx.event("explore.skipped", str(e).splitlines()[0], action=move.label)
         self.cov.stop_reason = "; ".join(filter(None, [self.cov.stop_reason, f"{self.role}: {stop}"]))
+
+    def _api_auth(self, account: Account) -> ApiAuth | None:
+        """How the page itself signed in, if it used the application's API."""
+        entries = []
+        for x in self.s.requests[self._seen_requests :]:
+            if x["method"] == "POST" and x["resource_type"] in ("xhr", "fetch"):
+                r = x["response"]
+                entries.append((x["method"], x["url"], r.request.post_data, x["status"],
+                                self.s.response_body(x, 100_000), r.headers.get("set-cookie", "")))
+        return observed_api_auth(entries, account)
 
     def _plan(self, move: Move, score: float, origin: str) -> None:
         ident = f"{move.kind}|{move.url.split('#')[0] if move.kind == 'goto' and '#/' not in move.url else move.url}|{move.form}"
@@ -280,7 +307,7 @@ class Explorer:
 
     def _run(self, origin: str, move: Move) -> None:
         s, state = self.s, self.states.get(origin)
-        self.ctx.event("step.planned", f"{move.kind} {move.label}", role=self.role)
+        self.ctx.event("step.planned", f"{move.kind} {move.label}", role=self.role, ranking=move.why)
         if move.kind == "goto":
             family = f"{route_of(move.url)}|{urlsplit(move.url).path.rsplit('/', 1)[0]}"
             s.goto(move.url)
@@ -406,7 +433,7 @@ class Explorer:
         state = self.states.get(key)
         if state is None:
             state = self.states[key] = State(page, path, shape, depth)
-            if depth < self.ctx.policy.budget.max_depth:
+            if depth < self.ctx.policy.budget.max_depth and self.plan.expands(route):
                 self._candidates(state, controls, raw["controls"], forms)
         return state
 
@@ -433,17 +460,15 @@ class Explorer:
 
     # ---- choosing
     def _candidates(self, state: State, controls: list[ControlInfo], raw: list[dict[str, Any]], forms: list[FormInfo]) -> None:
-        depth_cost = state.depth * 1.5
         in_form = {f.submit.target.css for f in forms if f.submit and f.fields}
         buttons: dict[str, int] = {}
         for c, r in zip(controls, raw, strict=True):
             if c.disabled or not r["reachable"]:
                 continue
-            bonus = (3 if r["in_dialog"] else 0) + (2 if r["in_nav"] else 0) + (2 if IMPORTANT.search(c.name) else 0)
             script_link = c.kind == "link" and (not c.href or not c.href.startswith("http")
                                                 or (r["raw_href"] or "").strip() in ("#", ""))
             if c.kind == "link" and not script_link:
-                self._link(state, c, bonus - depth_cost)
+                self._link(state, c, in_dialog=r["in_dialog"], in_nav=r["in_nav"])
             elif c.kind in ("button", "menu", "other") or script_link:
                 if c.target.css in in_form or r["input_type"] == "reset":
                     continue
@@ -461,12 +486,16 @@ class Explorer:
                 buttons[c.name] = buttons.get(c.name, 0) + 1
                 if buttons[c.name] > 1:
                     continue  # the same button in every row
-                self._plan(Move("click", target=c.target, label=c.name or c.target.css or ""), 6 + bonus - depth_cost,
-                           state.page.key)
+                self._rank(Move("click", target=c.target, label=c.name or c.target.css or ""), state, Candidate(
+                    "click", state.page.route, c.name, state.depth, r["in_dialog"], r["in_nav"]))
         for f in forms:
-            self._form(state, f, depth_cost)
+            self._form(state, f)
 
-    def _link(self, state: State, c: ControlInfo, bonus: float) -> None:
+    def _rank(self, move: Move, state: State, c: Candidate) -> None:
+        move.why = factors(c, self.plan)
+        self._plan(move, sum(move.why.values()), state.page.key)
+
+    def _link(self, state: State, c: ControlInfo, **place: bool) -> None:
         url = c.href.split("#")[0] if "#/" not in c.href and "#!" not in c.href else c.href
         if not self.s.in_scope(url):
             p = urlsplit(url)
@@ -479,16 +508,17 @@ class Explorer:
             return
         if FILE_LINK.search(urlsplit(url).path) or "download" in c.attributes:
             return  # checked at the end, without opening it
-        parts = urlsplit(url)
+        parts, route = urlsplit(url), route_of(url)
+        if not self.plan.opens(route):
+            return
         family = f"{route_of(url)}|{parts.path.rsplit('/', 1)[0]}"
         siblings = self.families.get(family, 0) + sum(
             1 for _, _, _, m in self.queue if m.kind == "goto" and m.url.rsplit("/", 1)[0] == url.rsplit("/", 1)[0])
-        score = 8 + bonus - min(siblings, 8) - (4 if parts.query else 0)
-        if any(st.page.route == route_of(url) for st in self.states.values()):
-            score -= 5
-        self._plan(Move("goto", url, label=c.name or parts.path), score, state.page.key)
+        self._rank(Move("goto", url, label=c.name or parts.path), state, Candidate(
+            "goto", route, c.name, state.depth, siblings=siblings, has_query=bool(parts.query),
+            route_seen=any(st.page.route == route for st in self.states.values()), **place))
 
-    def _form(self, state: State, f: FormInfo, depth_cost: float) -> None:
+    def _form(self, state: State, f: FormInfo) -> None:
         if f.key in self.submitted or f.purpose == "login" or (self.role != "guest" and f.purpose in ("register", "reset")):
             return
         searches = f.purpose == "search" and f.method == "get"
@@ -499,8 +529,9 @@ class Explorer:
             return
         if LOGOUT.search(name) or excluded(f.action, self.input.exclude_patterns) or (not f.submit and not f.fields):
             return
-        self._plan(Move("submit", target=f.submit.target if f.submit else None, form=f.key, label=f.name or f.purpose),
-                   7 + (3 if f.purpose in ("create", "edit") else 0) - depth_cost, state.page.key)
+        self._rank(Move("submit", target=f.submit.target if f.submit else None, form=f.key, label=f.name or f.purpose),
+                   state, Candidate("submit", state.page.route, depth=state.depth,
+                                    writes_records=f.purpose in ("create", "edit")))
 
     # ---- anomalies
     def _note(self, kind: str, key: str, title: str, detail: str, severity: Severity, path: list[Move],
@@ -549,7 +580,7 @@ class Explorer:
             self._note("js_exception", f"js_exception:{reached.page.route}:{hashlib.sha256(text.encode()).hexdigest()[:10]}",
                        f"JavaScript error on {reached.page.route}: {e['message']}", e["stack"] or e["message"],
                        Severity.INFO if e["blocked_scripts"] else Severity.MEDIUM, path,
-                       caused_by_blocked_scripts=e["blocked_scripts"])
+                       message=e["message"], stack=e["stack"], caused_by_blocked_scripts=e["blocked_scripts"])
 
     def _broken_link(self, state: State, url: str, label: str, status: int, path: list[Move],
                      picture: bool = True) -> None:
@@ -577,6 +608,8 @@ class Explorer:
         cookies = {c["name"]: c["value"] for c in self.s.context.cookies(self.input.base_url)}
         todo: dict[str, tuple[State, ControlInfo]] = {}
         for state in self.states.values():
+            if not self.plan.expands(state.page.route):
+                continue
             for c in state.page.controls:
                 url = (c.href or "").split("#")[0]
                 if (c.kind == "link" and url.startswith("http") and self.s.in_scope(url) and url not in self.links_checked
@@ -595,6 +628,16 @@ class Explorer:
                     continue
                 if status in (404, 410) or status >= 500:
                     self._broken_link(state, url, c.name, status, state.path, picture=False)
+
+
+def session_auth(s: BrowserSession) -> Auth | None:
+    """The identity that explored last: some servers show their schema only to signed-in users."""
+    try:
+        return Auth(storage_tokens(s), {c["name"]: c["value"] for c in s.context.cookies(s.base_url)})
+    except PlaywrightError as e:
+        if is_crash(e):
+            raise InfrastructureError("The browser crashed") from None
+        return None
 
 
 def find_openapi(ctx: JobContext) -> tuple[dict[str, Any] | None, str | None]:
@@ -633,6 +676,8 @@ def discover(ctx: JobContext) -> dict:
                 x.explore(role, share, reserve + (seconds - reserve) * (len(roles) - i - 1) / len(roles))
                 if x.role == "guest" or bundle.login_ok.get(x.role):
                     x.check_remaining_links()
+            if ctx.remaining_seconds() > 15:
+                bundle.graphql, bundle.graphql_url = find_graphql(ctx, list(x.requests.values()), session_auth(s))
         except DeadlineExceeded:
             bundle.coverage.stop_reason += "; job time limit reached"
         bundle.pages = list(x.pages.values())

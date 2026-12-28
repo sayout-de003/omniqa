@@ -5,7 +5,15 @@ import shutil
 from types import SimpleNamespace
 
 import pytest
-from omniqa_contracts.protocol import RepairVerifyInput, RepositorySource
+from omniqa_contracts.protocol import (
+    JobPolicy,
+    NetworkPolicy,
+    RepairVerifyInput,
+    ReplayTarget,
+    RepositorySource,
+)
+from omniqa_contracts.scenario import Assertion, HttpRequest, ScenarioSpec, Step
+from omniqa_worker.redact import Redactor
 from omniqa_worker.sandbox.docker import DockerSandbox, SandboxUnavailable
 from omniqa_worker.sandbox.handler import verify_repair
 
@@ -115,3 +123,116 @@ print("env", sorted(k for k in os.environ if "OMNIQA" in k or "TOKEN" in k))
             net, env = box.registry_network(("pypi.org",))
             code, out = box.run(IMAGE, ["python", "-c", script], mounts={v: "/deps"}, cwd="/deps", env=env, network=net, timeout=90)
         assert code == 0 and "pypi 200" in out and "ALLOWED" not in out, out
+
+
+POM = """<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>x</groupId><artifactId>calc</artifactId>
+<version>1</version><properties><maven.compiler.release>21</maven.compiler.release></properties>
+<dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.4</version><scope>test</scope>
+</dependency></dependencies><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version></plugin></plugins></build>
+</project>"""
+GRADLE = """plugins { id 'java' }
+repositories { mavenCentral() }
+dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher' }
+test { useJUnitPlatform() }
+"""
+JAVA = {"src/main/java/Calc.java": "class Calc {\n  static int add(int a, int b) {\n    return a - b;\n  }\n}\n",
+        "src/test/java/CalcTest.java": "import org.junit.jupiter.api.*;\nclass CalcTest {\n  @Test void adds() { Assertions.assertEquals(4, Calc.add(2, 2)); }\n"
+                                       "  @Test void zero() { Assertions.assertEquals(0, Calc.add(0, 0)); }\n}\n"}
+CSPROJ = """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup>
+<PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" /><PackageReference Include="xunit" Version="2.9.3" />
+<PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" /></ItemGroup></Project>"""
+LANGUAGES = {
+    "maven": ({"pom.xml": POM, **JAVA}, "src/main/java/Calc.java"),
+    "gradle": ({"build.gradle": GRADLE, "settings.gradle": "rootProject.name = 'calc'\n", **JAVA}, "src/main/java/Calc.java"),
+    "go": ({"go.mod": "module calc\n\ngo 1.23\n", "calc.go": "package calc\n\nfunc Add(a, b int) int {\n\treturn a - b\n}\n",
+            "calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 2) != 4 {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n"
+                            "\nfunc TestZero(t *testing.T) {\n\tif Add(0, 0) != 0 {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n"}, "calc.go"),
+    "rust": ({"Cargo.toml": '[package]\nname = "calc"\nversion = "0.1.0"\nedition = "2021"\n',
+              "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 {\n    a - b\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() { assert_eq!(super::add(2, 2), 4); }\n"
+                            "    #[test]\n    fn zero() { assert_eq!(super::add(0, 0), 0); }\n}\n"}, "src/lib.rs"),
+    "php": ({"composer.json": '{"require-dev": {"phpunit/phpunit": "^11"}, "autoload": {"files": ["calc.php"]}}',
+             "phpunit.xml": '<phpunit bootstrap="vendor/autoload.php"><testsuites><testsuite name="t"><directory>tests</directory></testsuite></testsuites></phpunit>',
+             "calc.php": "<?php\nfunction add($a, $b) {\n    return $a - $b;\n}\n",
+             "tests/CalcTest.php": "<?php\nclass CalcTest extends PHPUnit\\Framework\\TestCase {\n    function testAdd() { $this->assertSame(4, add(2, 2)); }\n"
+                                   "    function testZero() { $this->assertSame(0, add(0, 0)); }\n}\n"}, "calc.php"),
+    "dotnet": ({"Calc.csproj": CSPROJ, "Calc.cs": "public static class Calc {\n  public static int Add(int a, int b) {\n    return a - b;\n  }\n}\n",
+                "CalcTest.cs": "public class CalcTest {\n  [Xunit.Fact] public void Adds() => Xunit.Assert.Equal(4, Calc.Add(2, 2));\n"
+                               "  [Xunit.Fact] public void Zero() => Xunit.Assert.Equal(0, Calc.Add(0, 0));\n}\n"}, "Calc.cs"),
+}
+
+
+def write(root, files):
+    root.mkdir()
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+
+
+def one_line_patch(path, text, old, new):
+    lines = text.splitlines()
+    n = next(i for i, line in enumerate(lines) if old in line)
+    return f"--- a/{path}\n+++ b/{path}\n@@ -{n + 1} +{n + 1} @@\n-{lines[n]}\n+{lines[n].replace(old, new)}\n"
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+class TestLanguages:
+    pytestmark = docker
+
+    def test_a_fix_is_seen_by_the_projects_own_tests(self, language, tmp_path):
+        files, path = LANGUAGES[language]
+        write(tmp_path / "project", files)
+        old = "$a - $b" if language == "php" else "a - b"
+        ctx = context(tmp_path / "project", tmp_path / "w", one_line_patch(path, files[path], old, old.replace("-", "+")))
+        r = verify_repair(ctx)
+        logs = "\n".join(f"== {label}\n{str(data)[-3000:]}" for label, data in ctx.uploads)
+        assert r["error"] is None, (r["error"], logs)
+        assert (r["baseline"]["passed"], r["baseline"]["failed"], r["patched"]["passed"], r["patched"]["failed"]) == (1, 1, 2, 0), logs
+        assert len(r["fixed"]) == 1 and r["new_failures"] == [] and r["patched"]["missing_tests"] == []
+
+
+SERVER = """import http.server, os, socket
+from calc import add
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        try:
+            socket.create_connection(("1.1.1.1", 53), 2)
+            net = "ALLOWED"
+        except OSError:
+            net = "denied"
+        body = f'{{"sum": {add(2, 2)}, "network": "{net}", "mode": "{os.environ["MODE"]}"}}'.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+http.server.ThreadingHTTPServer(("127.0.0.1", 8123), H).serve_forever()
+"""
+
+
+class TestReplay:
+    pytestmark = docker
+
+    def replay(self, project, tmp_path, **target):
+        (project / "server.py").write_text(SERVER)
+        ctx = context(project, tmp_path / "w", FIX)
+        checks = [Assertion(kind="json_path", expression=p, value=v) for p, v in (("$.network", "denied"), ("$.mode", "sandbox"), ("$.sum", 4))]
+        spec = ScenarioSpec(key="sum", title="Sum", category="functional", adapter="api",
+                            steps=[Step(title="Read the sum", do=HttpRequest(method="GET", url="/"), assertions=checks)])
+        ctx.input.replay = ReplayTarget(**{"start_command": ["python", "server.py"], "port": 8123, "scenario": spec, "environment": {"MODE": "sandbox"}} | target)
+        ctx.accounts, ctx.policy, ctx.proxy, ctx.redactor, ctx.evidence_ids = [], JobPolicy(network=NetworkPolicy(allowed_hosts=[])), None, Redactor([], []), []
+        ctx.account = lambda role: None
+        ctx.upload_json = lambda type, value, label="", **k: ctx.upload(type, value, "", label)
+        return verify_repair(ctx), ctx
+
+    def test_the_failure_is_repeated_and_gone_with_the_patch(self, project, tmp_path):
+        r, ctx = self.replay(project, tmp_path)
+        assert r["replay_note"] == "", ctx.uploads
+        before, after = r["replay_before"], r["replay"]
+        assert (before["status"], after["status"]) == ("failed", "passed")
+        assert [a["passed"] for a in before["assertions"]] == [True, True, False]  # started without network, with its environment
+        assert r["fixed"] == ["test_calc::test_add"]
+
+    def test_an_application_that_does_not_start_is_said(self, project, tmp_path):
+        r, ctx = self.replay(project, tmp_path, start_command=["python", "missing.py"])
+        assert r["replay"] is None and "stopped before it answered" in r["replay_note"]
+        assert r["fixed"] == ["test_calc::test_add"]
+        assert any("missing.py" in str(data) for label, data in ctx.uploads if label.startswith("Application output"))

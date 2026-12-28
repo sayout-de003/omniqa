@@ -18,7 +18,7 @@ from ...db.models import (
     RepairProposal,
     Scenario,
 )
-from . import service
+from . import compatibility, service
 
 router = APIRouter()
 
@@ -171,7 +171,8 @@ def verify(finding_id: str, ctx: Annotated[Ctx, Depends(require("runs:execute"))
     if scenario is None or f.environment_id is None:
         raise Conflict("This finding has no scenario to repeat. Start a new run instead.", code="no_scenario")
     run = create_run(ctx.db, organization_id=ctx.org_id, project_id=f.project_id, environment_id=f.environment_id, kind="verify",
-                     trigger="api" if ctx.principal.kind == "api_key" else "manual", config={"scenario_ids": [scenario.id], "finding_id": f.id}, created_by=ctx.principal.id)
+                     trigger="api" if ctx.principal.kind == "api_key" else "manual", config={
+                         "scenario_ids": [scenario.id], "finding_id": f.id, **compatibility.config_for(f.key, scenario.id)}, created_by=ctx.principal.id)
     ctx.audit("finding.verify", "finding", f.id, run_id=run.id)
     ctx.db.commit()
     start_workflow(run)

@@ -118,7 +118,8 @@ def _run_git(args: list[str], cwd: Path, env: dict[str, str], secret: str | None
 
 def clone(source: RepositorySource, dest: Path, proxy_url: str | None, check: Callable[[], None]) -> str:
     """Shallow single-commit fetch. Returns the commit SHA."""
-    host = check_clone_url(source.clone_url or "")
+    check_clone_url(source.clone_url or "")
+    origin = urlsplit(source.clone_url).netloc  # with the port, or git would not send the header
     if source.commit_sha:
         if not _SHA.fullmatch(source.commit_sha):
             raise RepositoryError("The commit must be a full SHA.", FailureClassification.TEST_DEFECT)
@@ -135,8 +136,8 @@ def clone(source: RepositorySource, dest: Path, proxy_url: str | None, check: Ca
     fetch_env = dict(env)
     basic = None
     if source.token:
-        basic = base64.b64encode(f"x-access-token:{source.token}".encode()).decode()
-        fetch_env |= {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.https://{host}/.extraHeader",
+        basic = base64.b64encode(f"{source.git_user}:{source.token}".encode()).decode()
+        fetch_env |= {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.https://{origin}/.extraHeader",
                       "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}"}
     _run_git(["fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", source.clone_url, ref],
              dest, fetch_env, basic, dest, check)

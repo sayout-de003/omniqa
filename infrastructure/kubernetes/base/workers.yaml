@@ -17,8 +17,18 @@ spec:
             - {name: OMNIQA_WORKER_API_URL, value: "http://api.omniqa:8400"}
             - {name: OMNIQA_WORKER_CHROMIUM_SANDBOX, value: "false"} # the pod is the boundary; use gVisor or Kata nodes
             - name: OMNIQA_WORKER_OPERATIONS
-              value: '["browser.discover","browser.execute_scenario","browser.audit","api.execute_scenario","repository.analyze","connection.check"]'
+              value: '["browser.discover","browser.execute_scenario","browser.audit","api.execute_scenario","repository.analyze","connection.check","database.check","performance.load","security.scan"]'
+            - {name: OMNIQA_WORKER_HEALTH_FILE, value: /tmp/alive}
           envFrom: [{secretRef: {name: omniqa-worker}}]
+          # The worker touches the file while it lives, also during a job and while the API is away.
+          startupProbe:
+            exec: {command: [sh, -c, 'test -n "$(find /tmp/alive -mmin -5)"']}
+            periodSeconds: 10
+            failureThreshold: 12
+          livenessProbe:
+            exec: {command: [sh, -c, 'test -n "$(find /tmp/alive -mmin -5)"']}
+            periodSeconds: 60
+            failureThreshold: 2
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           resources: {requests: {cpu: 500m, memory: 1Gi}, limits: {cpu: "2", memory: 3Gi}}
           volumeMounts:
@@ -30,6 +40,12 @@ spec:
         - {name: home, emptyDir: {sizeLimit: 512Mi}}
         - {name: shm, emptyDir: {medium: Memory, sizeLimit: 1Gi}}
 ---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: web-worker, namespace: omniqa-workers}
+spec: {maxUnavailable: 1, selector: {matchLabels: {app: web-worker}}}
+---
+# CPU follows the load, but the age of the oldest waiting job says it better. See README.md, "Scaling".
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata: {name: web-worker, namespace: omniqa-workers}
@@ -38,3 +54,5 @@ spec:
   minReplicas: 2
   maxReplicas: 20
   metrics: [{type: Resource, resource: {name: cpu, target: {type: Utilization, averageUtilization: 60}}}]
+  # A pod that is taken away finishes its job first, so scaling down is slow on purpose.
+  behavior: {scaleDown: {stabilizationWindowSeconds: 600, policies: [{type: Pods, value: 1, periodSeconds: 120}]}}

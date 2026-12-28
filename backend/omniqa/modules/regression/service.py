@@ -71,6 +71,22 @@ def select_scenarios(db: Session, project_id: str, changed_files: list[str]) -> 
     code = {f for f in changed_files if not f.endswith(_NO_EFFECT)}
     if not code:
         return []
+    keys = affected_features(db, project_id, changed_files)
+    if keys is None:
+        return sorted(s.id for s in active)
+    if any(k.startswith("auth.") for k in keys):  # a session change can break anything that needs a signed-in user
+        extra = {s.id for s in active if s.category in ("authorization", "session")}
+    else:
+        extra = set()
+    features = set(db.scalars(select(Feature.id).where(Feature.project_id == project_id, Feature.key.in_(keys))))
+    # Everything an affected area offers may be affected: creating a record, for example, is checked in the list.
+    features |= set(db.scalars(select(Feature.id).where(Feature.parent_id.in_(features))))
+    return sorted({s.id for s in active if s.feature_id in features} | extra)
+
+
+def affected_features(db: Session, project_id: str, changed_files: list[str]) -> set[str] | None:
+    """Keys of the features that depend on the changed files. None = the graph does not know one of them."""
+    code = {f for f in changed_files if not f.endswith(_NO_EFFECT)}
     nodes = {n.id: n for n in db.scalars(select(GraphNode).where(GraphNode.project_id == project_id))}
     by_file = defaultdict(set)
     for n in nodes.values():
@@ -80,7 +96,7 @@ def select_scenarios(db: Session, project_id: str, changed_files: list[str]) -> 
     for f in code:
         related = {i for p in _importers(db, project_id, {f}) for i in by_file[p] if nodes[i].kind != "test"}
         if not related and not any(nodes[i].kind == "test" for i in by_file[f]):
-            return sorted(s.id for s in active)
+            return None
         start |= related
     back = defaultdict(set)
     for e in db.scalars(select(GraphEdge).where(GraphEdge.project_id == project_id, GraphEdge.kind.in_(_DEPENDS))):
@@ -90,10 +106,4 @@ def select_scenarios(db: Session, project_id: str, changed_files: list[str]) -> 
         for up in back[queue.pop()] - reached:
             reached.add(up)
             queue.append(up)
-    keys = {nodes[i].key for i in reached if nodes[i].kind == "feature"}
-    if any(k.startswith("auth.") for k in keys):  # a session change can break anything that needs a signed-in user
-        extra = {s.id for s in active if s.category in ("authorization", "session")}
-    else:
-        extra = set()
-    features = set(db.scalars(select(Feature.id).where(Feature.project_id == project_id, Feature.key.in_(keys))))
-    return sorted({s.id for s in active if s.feature_id in features} | extra)
+    return {nodes[i].key for i in reached if nodes[i].kind == "feature"}

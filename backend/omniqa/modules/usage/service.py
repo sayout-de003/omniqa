@@ -112,15 +112,19 @@ def remaining_budget(db: Session, *, organization_id: str, project_id: str) -> d
     return left
 
 
-def check_run_allowed(db: Session, *, organization_id: str, project_id: str) -> None:
-    """Call in the transaction that inserts the run: the lock then makes the concurrency limit exact."""
+def check_run_allowed(db: Session, *, organization_id: str, project_id: str, kind: str | None = None) -> None:
+    """Call in the transaction that inserts the run: the lock then makes the concurrency limit exact. With `kind`, a run
+    is also refused when a typical one of that kind would not fit into what is left."""
     lock(db, organization_id, "runs")
     sub = subscription(db, organization_id)
-    if sub.status != "active":
-        raise LimitExceeded("The subscription is not active.", code="subscription_inactive")
+    if sub.status not in ("active", "past_due"):  # past_due is the grace period
+        raise LimitExceeded("An invoice is unpaid, so new runs are stopped. Pay it to continue.", code="subscription_inactive")
     limit = sub.limits_override.get("concurrent_runs", PLANS[sub.plan].concurrent_runs)
     active = db.scalar(select(func.count()).select_from(TestRun).where(
-        TestRun.organization_id == organization_id, TestRun.status.not_in(_ACTIVE_EXCLUDES)))
+        TestRun.organization_id == organization_id, TestRun.status.not_in(_ACTIVE_EXCLUDES),
+        # A run that waits for an approval uses nothing. Otherwise strangers' pull requests could block all others.
+        ~((TestRun.status == "queued") & TestRun.approved_by.is_(None)
+          & (func.coalesce(TestRun.config["approval_reasons"].astext, "[]") != "[]"))))
     if limit is not None and active >= limit:
         raise LimitExceeded(f"Your plan allows {limit} runs at the same time. Wait for one to finish.",
                             code="concurrent_runs", details={"limit": limit, "active": active})
@@ -129,6 +133,14 @@ def check_run_allowed(db: Session, *, organization_id: str, project_id: str) -> 
     if empty:
         raise LimitExceeded("This month's budget is used up. Raise the limit or wait for the next month.",
                             code="budget_exhausted", details={"meters": empty})
+    if kind:
+        from .estimate import estimate
+
+        expected = estimate(db, organization_id=organization_id, project_id=project_id, kind=kind)
+        if expected.exceeded:
+            raise LimitExceeded("A run like the last ones needs more than what is left of this month's budget. Raise the limit "
+                                "or start a smaller run.", code="estimate_exceeds_budget",
+                                details={"meters": [x.model_dump() for x in expected.meters if x.meter in expected.exceeded]})
 
 
 def record_usage(db: Session, *, organization_id: str, project_id: str | None, run_id: str | None, meter: str,

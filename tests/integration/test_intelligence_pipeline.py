@@ -235,6 +235,99 @@ def test_changed_files_select_the_affected_scenarios(org):
         assert regression.select_scenarios(db, org.project_id, ["README.md"]) == []
 
 
+def compared(db, org, scenario, *, here, again="failed", main="passed", build="1.0"):
+    run_id = new_run(db, org, status="running", application_version=build, config={"compatibility": {"browsers": ["firefox"]}})
+    execute(db, org, run_id, scenario, main)
+    execute(db, org, run_id, scenario, here, purpose="compat:firefox")
+    if here == "failed":
+        execute(db, org, run_id, scenario, again, purpose="recheck:firefox")
+    defects.investigate(db, run_id)
+    db.flush()
+    return db.get(m.TestRun, run_id), list(db.scalars(select(m.Finding).where(m.Finding.key.contains("compat:firefox:"))))
+
+
+def test_a_failure_in_another_browser_names_that_browser(org):
+    from omniqa.modules.defect_intelligence import compatibility
+
+    with tenant_session(org.org_id) as db:
+        first = new_run(db, org)
+        discover(db, org, first)
+        scenarios.generate_for_run(db, first)
+        s = by_key(db, org, "page./gadgets.loads")
+        run, found = compared(db, org, s, here="failed", main="failed")
+        assert found == []  # the main browser has it too
+        run, (f,) = compared(db, org, s, here="failed")
+        assert f.title.startswith("Fails in Firefox: ") and run.summary["compatibility"]["firefox"]["failed"] == 1
+        assert f.classification != "flaky_test" and f.reproduction[0].startswith("Use Firefox") and f.status == "open"
+        # A newer build that passes only in the main browser proves nothing about Firefox.
+        other = new_run(db, org, status="running", application_version="2.0")
+        execute(db, org, other, s, "passed")
+        defects.investigate(db, other)
+        assert f.status == "open"
+        compared(db, org, s, here="passed", build="3.0")
+        assert f.status == "verified_fixed"
+        db.get(m.TestRun, run.id).config = {"compatibility": {"browsers": ["webkit"]}}
+        assert [p for p, _ in compatibility.batches(db, run.id, "first")["batches"]] == ["compat:webkit"]
+
+
+def test_exploration_choices_are_checked_and_resolved(org, make_org, client):
+    from omniqa.modules.test_runs import exploration
+
+    with tenant_session(org.org_id) as db:
+        discover(db, org, new_run(db, org))
+        env = db.get(m.Environment, org.environment_id)
+        feature = db.scalar(select(m.Feature).where(m.Feature.key == "area.gadget"))
+        assert ("/gadgets", "https://shop.example.com/gadgets") in exploration.feature_pages(db, org.project_id, [feature.id])
+        for bad in ({"exploration_mode": "guided"}, {"exploration_mode": "targeted"}, {"focus_features": [feature.id]},
+                    {"exploration_mode": "guided", "focus_urls": ["https://evil.example/"]}, {"graphql_url": "https://evil.example/graphql"}):
+            with pytest.raises(Exception, match=r"needs|only for|not on an allowed host"):
+                exploration.check(db, org.project_id, env, bad)
+        run = db.get(m.TestRun, new_run(db, org, config={"exploration_mode": "targeted", "focus_features": [feature.id]}))
+        given = exploration.for_job(db, run)
+        assert "/gadgets" in given["focus_routes"] and "https://shop.example.com/gadgets" in given["focus_urls"]
+        run.config = {"exploration_mode": "risk"}
+        assert exploration.for_job(db, run)["priority_routes"]["/admin/users"] > 0
+        run.config = {"exploration_mode": "post_deploy"}
+        assert "/gadgets" in exploration.for_job(db, run)["known_routes"]
+    stranger = make_org()
+    body = {"environment_id": stranger.environment_id, "mode": "targeted", "focus_features": [feature.id]}
+    r = client.post(f"/api/v1/projects/{stranger.project_id}/discovery", headers=stranger.headers, json=body)
+    assert r.status_code == 404
+
+
+def test_visual_baselines_are_approved_and_kept_apart(org, make_org, client):
+    with tenant_session(org.org_id) as db:
+        run_id = new_run(db, org)
+        about = {"url": "https://shop.example.com/a", "viewport": "1280x800;dark", "role": "guest"}
+        shot = store(db, project_id=org.project_id, run_id=run_id, type=EvidenceType.SCREENSHOT, data=b"png", mime_type="image/png",
+                     extra=about | {"baseline_candidate": True}).id
+        plain = store(db, project_id=org.project_id, run_id=run_id, type=EvidenceType.SCREENSHOT, data=b"png", mime_type="image/png").id
+    url = f"/api/v1/projects/{org.project_id}/visual/baselines"
+    listed = client.get(f"/api/v1/test-runs/{run_id}/visual/candidates", headers=org.headers).json()
+    assert [(c["evidence_id"], c["status"]) for c in listed] == [(shot, "new")]
+    assert client.post(url, headers=org.headers, json={"evidence_ids": [plain]}).status_code == 422
+    made = client.post(url, headers=org.headers, json={"evidence_ids": [shot]}).json()
+    assert made[0]["view"] == "1280x800;dark"
+    other = make_org()
+    assert client.delete(f"/api/v1/visual/baselines/{made[0]['id']}", headers=other.headers).status_code == 404
+    assert client.post(f"/api/v1/projects/{other.project_id}/visual/baselines", headers=other.headers, json={"evidence_ids": [shot]}).status_code == 404
+    assert client.get(url, headers=org.headers).json()["items"][0]["evidence_id"] == shot
+    assert client.delete(f"/api/v1/visual/baselines/{made[0]['id']}", headers=org.headers).status_code == 204
+
+
+def test_import_a_collection_twice(org, make_org, client):
+    item = [{"name": "Boxes", "request": "https://shop.example.com/api/boxes"}, {"name": "Elsewhere", "request": "https://evil.example/x"}]
+    url = f"/api/v1/projects/{org.project_id}/scenarios/import"
+    first = client.post(url, headers=org.headers, json={"document": {"item": item}})
+    assert first.status_code == 201, first.text
+    assert len(first.json()["scenario_ids"]) == 1 and "not an allowed host" in first.json()["skipped"][0]["reason"]
+    again = client.post(url, headers=org.headers, json={"document": {"item": item}}).json()
+    assert again["scenario_ids"] == [] and again["unchanged"] == 1
+    assert client.post(url, headers=org.headers, json={"document": {"item": item}, "role": "nobody"}).status_code == 404
+    assert client.post(url, headers=org.headers, json={"document": {}}).status_code == 422
+    assert client.post(url, headers=make_org().headers, json={"document": {"item": item}}).status_code == 404
+
+
 def test_merging_features_survives_the_next_discovery(org, client):
     with tenant_session(org.org_id) as db:
         analyze(db, org)
@@ -278,7 +371,7 @@ def test_repair_is_approved_only_after_an_independent_check(org, client, finding
     assert client.post(url + "/approve", headers=org.headers, json={"acknowledge_warnings": True}).status_code == 422
     done = client.post(url + "/approve", headers=org.headers, json={"acknowledge_warnings": True, "reason": "Test is obsolete"}).json()
     assert done["status"] == "approved"
-    assert client.post(url + "/create-pull-request", headers=org.headers).json()["error"]["code"] == "github_required"
+    assert client.post(url + "/create-pull-request", headers=org.headers).json()["error"]["code"] == "source_host_required"
 
 
 def test_failed_or_impossible_checks_do_not_verify(org, client, finding):

@@ -1,0 +1,24 @@
+# The base on one small test node: one replica of each, and the services that a real installation brings itself.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../../kubernetes/base, services.yaml]
+patches:
+  - target: {kind: Deployment}
+    patch: |
+      - {op: replace, path: /spec/replicas, value: 1}
+  - target: {kind: Deployment, name: "api|control-worker|dashboard|web-worker"}
+    patch: |
+      - {op: add, path: /spec/template/spec/containers/0/imagePullPolicy, value: Never}
+      - {op: replace, path: /spec/template/spec/containers/0/resources/requests, value: {cpu: 50m, memory: 128Mi}}
+  - target: {kind: Job, name: omniqa-migrate}
+    patch: |
+      - {op: add, path: /spec/template/spec/containers/0/imagePullPolicy, value: Never}
+  - target: {kind: HorizontalPodAutoscaler}
+    patch: |
+      - {op: replace, path: /spec/minReplicas, value: 1}
+  - target: {kind: ConfigMap, name: omniqa-config}
+    patch: |
+      - {op: replace, path: /data/OMNIQA_STORAGE_BACKEND, value: filesystem}
+      - {op: add, path: /data/OMNIQA_STORAGE_PATH, value: /tmp/objects}
+      - {op: replace, path: /data/OMNIQA_DASHBOARD_URL, value: "http://127.0.0.1:5273"}
+      - {op: replace, path: /data/OMNIQA_PUBLIC_URL, value: "http://api.omniqa:8400"}

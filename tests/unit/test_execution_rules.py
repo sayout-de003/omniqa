@@ -5,7 +5,8 @@ from types import SimpleNamespace
 import jwt
 import pytest
 from omniqa.core.errors import Invalid, Unauthenticated
-from omniqa.modules.ci.service import _plain, _target
+from omniqa.modules.ci import events
+from omniqa.modules.ci.service import _plain
 from omniqa.modules.jobs import tokens
 from omniqa.modules.jobs.service import effective_permissions
 from omniqa.modules.reporting import service as reporting
@@ -107,13 +108,15 @@ def test_webhook_targets():
     repo = {"full_name": "a/b"}
     pr = {"head": {"sha": "s", "ref": "f", "repo": repo}}
     base = {"action": "opened", "number": 3, "repository": repo, "pull_request": pr}
-    assert _target("pull_request", base)["pull"] == 3
+    [e] = events.github("pull_request", base)
+    assert (e.kind, e.pull, e.fork) == ("pull_request", 3, False)
     fork = base | {"pull_request": {"head": {"sha": "s", "ref": "f", "repo": {"full_name": "evil/b"}}}}
-    assert _target("pull_request", fork) is None
-    assert _target("pull_request", base | {"action": "closed"}) is None
+    assert events.github("pull_request", fork)[0].fork
+    [closed] = events.github("pull_request", base | {"action": "closed", "pull_request": pr | {"merged": True}})
+    assert closed.kind == "closed" and closed.merged
     push = {"ref": "refs/heads/main", "after": "s", "repository": repo, "commits": [{"added": ["x"], "modified": ["y"]}]}
-    assert _target("push", push)["files"] == ["x", "y"]
-    assert _target("push", push | {"ref": "refs/tags/v1"}) is None
+    assert events.github("push", push)[0].files == ["x", "y"]
+    assert events.github("push", push | {"ref": "refs/tags/v1"}) == []
 
 
 def test_comment_text_cannot_mention_or_link():

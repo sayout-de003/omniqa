@@ -32,3 +32,10 @@ class WorkerConfig(BaseSettings):
     browser: str = "chromium"  # chromium | firefox | webkit
     # Chromium's own sandbox needs user namespaces. Turn it off only inside an isolated container.
     chromium_sandbox: bool = True
+    # Touched while the worker is alive, for container health checks. An unreachable API does not make a worker unhealthy.
+    health_file: Path | None = None
+    otlp_endpoint: str = ""  # http://collector:4318. Empty = no tracing
+
+    def alive(self) -> None:
+        if self.health_file:
+            self.health_file.touch()

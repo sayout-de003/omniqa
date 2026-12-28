@@ -27,6 +27,7 @@ class Fake:
         self.final = None
         self.max_open = 0
         self.paused = self.cancelled = False
+        self.compatibility = False
 
     def activities(self):
         def act(name):
@@ -38,7 +39,7 @@ class Fake:
 
             # Temporal reads the parameters, so each arity needs a real signature.
             extra = {"set_phase": 1, "job_states": 1, "job_error": 1, "enqueue_phase": 1, "ingest_phase": 2, "plan": 1,
-                     "enqueue_scenarios": 2, "skip_scenarios": 3, "ingest_audits": 1, "finalize_run": 2}.get(name, 0)
+                     "enqueue_scenarios": 2, "skip_scenarios": 3, "ingest_audits": 1, "compatibility_scenarios": 1, "finalize_run": 2}.get(name, 0)
             if extra == 0:
                 async def fn(o: str, r: str): return await run(o, r)
             elif extra == 1:
@@ -51,14 +52,15 @@ class Fake:
 
         return [act(n) for n in (
             "begin_run", "set_phase", "job_states", "job_error", "enqueue_phase", "ingest_phase", "plan", "enqueue_scenarios",
-            "skip_scenarios", "enqueue_audits", "ingest_audits", "reproduction_targets", "investigate", "finalize_run",
-            "announce_run")]
+            "skip_scenarios", "enqueue_audits", "enqueue_load_test", "ingest_audits", "reproduction_targets", "investigate", "finalize_run",
+            "announce_run", "compatibility_scenarios")]
 
     def _job(self, id_):
         self.jobs.setdefault(id_, 0)
         return id_
 
-    def begin_run(self): return {"kind": self.kind, "repository": self.repository, "parallel": 2, "paused": False}
+    def begin_run(self): return {"kind": self.kind, "repository": self.repository, "parallel": 2, "paused": False, "compatibility": self.compatibility}
+    def compatibility_scenarios(self, stage): return {"batches": [["compat:firefox" if stage == "first" else "recheck:firefox", ["v0"]]], "problems": []}
     def set_phase(self, phase): self.phases.append(phase)
 
     def job_states(self, ids):
@@ -77,6 +79,7 @@ class Fake:
     def enqueue_scenarios(self, ids, purpose): return {"job_ids": [self._job(f"{purpose}-{i}") for i in ids], "stopped": None}
     def skip_scenarios(self, ids, purpose, reason): self.skipped = ids
     def enqueue_audits(self): return [self._job("audit")]
+    def enqueue_load_test(self): return []
     def ingest_audits(self, ids): return []
     def reproduction_targets(self): return ["v0"]
     def investigate(self): pass
@@ -113,6 +116,15 @@ def test_full_run_goes_through_every_phase_with_bounded_concurrency():
     assert f.phases == ["analyzing", "discovering", "planning", "running", "investigating"]
     assert f.max_open <= 2 and sum(j.startswith("test") for j in f.jobs) == 7 and "reproduce-v0" in f.jobs
     assert f.calls[-2:] == ["finalize_run", "announce_run"]
+
+
+def test_other_browsers_run_after_the_main_one_and_failures_are_repeated():
+    f = Fake(scenarios=1)
+    f.compatibility = True
+    assert run(f) == "completed"
+    jobs = list(f.jobs)
+    assert jobs.index("test-v0") < jobs.index("compat:firefox-v0") < jobs.index("recheck:firefox-v0")
+    assert f.calls.index("investigate") > max(i for i, c in enumerate(f.calls) if c == "compatibility_scenarios")
 
 
 def test_discovery_run_stops_after_planning():

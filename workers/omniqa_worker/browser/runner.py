@@ -10,8 +10,11 @@ from omniqa_contracts.protocol import StepResult
 from omniqa_contracts.scenario import (
     Assertion,
     Click,
+    Download,
+    Drag,
     Extract,
     Fill,
+    FindRecord,
     GoBack,
     Hover,
     HttpRequest,
@@ -29,14 +32,27 @@ from omniqa_contracts.scenario import (
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
-from ..common import compare
-from ..errors import EnvironmentFailure, InfrastructureError, TestDefect
-from ..http_client import Auth
+from ..common import absolute, compare, route_of
+from ..errors import EnvironmentFailure, InfrastructureError, PolicyBlocked, SignInNotAccepted, TestDefect
+from ..http_client import Auth, is_login_route
 from ..runtime import JobContext
-from ..scenario_runner import ScenarioRunner, Verdict, regex_found
-from .dom import FIELD_INVALID
+from ..scenario_runner import ScenarioRunner, Verdict, regex_found, unsupported_check, unsupported_step
+from .dom import FIELD_INVALID, SIGNED_IN
+from .downloads import SavedFile, save
+from .focus import focus_shown
 from .locate import candidates, describe, find, matches
-from .login import dismiss_consent, login, storage_tokens
+from .login import PASSWORD, dismiss_consent, login, storage_tokens
+from .records import (
+    Before,
+    Found,
+    before_submit,
+    find_record,
+    open_field,
+    record_absent,
+    record_found,
+    submitted,
+)
+from .records import look as look_for
 from .session import BrowserSession, is_crash
 
 
@@ -48,7 +64,12 @@ class BrowserRunner(ScenarioRunner):
         self.changed = False
         self.http_is_last = False
         self.other_roles: dict[str, Auth] = {}
-        self.result.environment |= {"browser": ctx.config.browser, "browser_version": s.browser.version,
+        self.signed_in_seen = False  # a page opened after signing in showed that the session works
+        self.sent = Before()  # state before the last click or key press
+        self.record: Found | None = None
+        self.file: SavedFile | None = None
+        self._file_of: object = None  # the download that `file` was saved from
+        self.result.environment |= {"browser": s.browser_name, "browser_version": s.browser.version,
                                     "viewport": f"{s.viewport[0]}x{s.viewport[1]}"}
 
     def current_url(self) -> str | None:
@@ -74,13 +95,26 @@ class BrowserRunner(ScenarioRunner):
         if isinstance(a, Navigate):
             s.goto(a.url)
             dismiss_consent(s)
+            self._still_signed_in(a.url)
+            return
+        if isinstance(a, Click | Press):
+            self.sent = before_submit(s)
+        if isinstance(a, FindRecord):
+            self.record = find_record(s, a, self.sent.url, self.record)
             return
         if isinstance(a, Click):
             target = find(page, a.target)
-            if a.count == 1:
-                target.click()
+            if a.double:
+                target.dblclick(button=a.button)
+            elif a.count == 1:
+                target.click(button=a.button)
             else:
-                self._rapid_clicks(target, a.count)
+                self._rapid_clicks(target, a.count, a.button)
+        elif isinstance(a, Drag):
+            source, to = find(page, a.target), find(page, a.to)
+            source.drag_to(to)
+        elif isinstance(a, Download):
+            self._download(a)
         elif isinstance(a, Fill):
             find(page, a.target).fill(a.value)
             return
@@ -120,10 +154,46 @@ class BrowserRunner(ScenarioRunner):
             self.extract(a, text)
             return
         else:
-            raise TestDefect(f"The browser engine cannot perform {a.action}")
+            raise unsupported_step(a.action, "browser")
         s.settle()
 
-    def _rapid_clicks(self, target, count: int) -> None:
+    def _still_signed_in(self, wanted: str) -> None:
+        """A login page right after signing in means that the sign-in was not accepted. It is a result only when the step
+        expects to be refused, or when an earlier page of this scenario showed that the session works."""
+        s, wanted = self.s, absolute(self.s.base_url, wanted)
+        if self.role is None or is_login_route(wanted):
+            return
+        here = s.page.url
+        asked = route_of(here) != route_of(wanted) and (
+            is_login_route(here) or s.page.locator(PASSWORD).locator("visible=true").count() == 1)
+        if not asked:
+            self.signed_in_seen = self.signed_in_seen or s.page.evaluate(SIGNED_IN, self.values.account.username)
+            return
+        refusal = any(a.kind in ("element_absent", "text_absent") or (
+            a.kind == "url_matches" and regex_found(str(a.value), here)) for a in self.step.assertions)
+        if not refusal and not self.signed_in_seen:
+            raise SignInNotAccepted(f"The application asked {self.role} to sign in again at {route_of(wanted)}")
+
+    def _download(self, a: Download) -> None:
+        s, known = self.s, len(self.s.downloads)
+        find(s.page, a.target).click()
+        end = time.monotonic() + 15
+        while len(s.downloads) == known:
+            if s.guard.exceeded:
+                raise PolicyBlocked("The downloaded files are larger than the limit")
+            if time.monotonic() >= end:
+                raise TestDefect(f"No download started after using {describe(a.target)}")
+            s.page.wait_for_timeout(100)
+        self._save_file()
+
+    def _save_file(self) -> None:
+        """Keeps the newest download, once."""
+        newest = self.s.downloads[-1] if self.s.downloads else None
+        if newest is not None and newest is not self._file_of:
+            self.file = save(self.ctx, newest, self.s.guard, self.s.in_scope, self.execution_id)
+            self._file_of = newest
+
+    def _rapid_clicks(self, target, count: int, button: str = "left") -> None:
         """Real mouse clicks at a fast human pace, until the page that holds the control is gone."""
         target.scroll_into_view_if_needed()
         box, page, url = target.bounding_box(), self.s.page, self.s.page.url
@@ -132,7 +202,7 @@ class BrowserRunner(ScenarioRunner):
         for _ in range(count):
             if page.is_closed() or page.url != url:
                 break
-            page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2, button=button)
             page.wait_for_timeout(40)
 
     def prepare(self) -> None:
@@ -146,7 +216,7 @@ class BrowserRunner(ScenarioRunner):
 
     def _login(self, role: str | None) -> None:
         self.s.new_context()
-        self.role = role
+        self.role, self.signed_in_seen = role, False
         if role is None:
             return
         account = self.ctx.account(role)
@@ -159,12 +229,14 @@ class BrowserRunner(ScenarioRunner):
         """Sent outside the page, with its cookies, so that the browser does not alter the request."""
         url = a.url if a.url.startswith("http") else self.s.base_url
         if a.auth_role and a.auth_role != self.role:
-            self.responses = self.http.send(a, self._auth_of(a.auth_role))
+            other = a.auth_role
+            self.responses = self.send_as(a, other, None if self.ctx.account(other) and self.ctx.account(other).api_login_url
+                                          else lambda: self._auth_of(other))
         else:
             auth = Auth(storage_tokens(self.s) if self.role and self.s.page.url.startswith("http") else {},
                         {c["name"]: c["value"] for c in self.s.context.cookies(url)})
             sent = dict(auth.cookies)
-            self.responses = self.http.send(a, auth)
+            self.responses = self.send_as(a, self.role, lambda: auth) if self.role else self.http.send(a, auth)
             new = [{"name": k, "value": v, "url": url} for k, v in auth.cookies.items() if sent.get(k) != v]
             if new:
                 self.s.context.add_cookies(new)
@@ -177,13 +249,10 @@ class BrowserRunner(ScenarioRunner):
             account = self.ctx.account(role)
             if account is None:
                 raise EnvironmentFailure(f"No test account is stored for the role {role}")
-            if account.api_login_url:
-                self.other_roles[role] = self.login.auth(role)
-            else:
-                with BrowserSession.sibling(self.s) as other:
-                    login(other, account)
-                    self.other_roles[role] = Auth(storage_tokens(other), {
-                        c["name"]: c["value"] for c in other.context.cookies(other.base_url)})
+            with BrowserSession.sibling(self.s) as other:
+                login(other, account)
+                self.other_roles[role] = Auth(storage_tokens(other), {
+                    c["name"]: c["value"] for c in other.context.cookies(other.base_url)})
         return self.other_roles[role]
 
     # ---- checks
@@ -204,7 +273,9 @@ class BrowserRunner(ScenarioRunner):
 
     def check(self, a: Assertion) -> Verdict:
         try:
-            return self._check(a)
+            verdict = self._check(a)
+            self.signed_in_seen |= bool(verdict[0]) and a.kind == "element_visible" and self.role is not None
+            return verdict
         except PlaywrightError as e:
             if is_crash(e):
                 raise InfrastructureError("The browser crashed") from None
@@ -262,7 +333,67 @@ class BrowserRunner(ScenarioRunner):
             if s.exceptions[0]["blocked_scripts"]:
                 return None, "no uncaught JavaScript error", "scripts from hosts outside the allowed list were not loaded"
             return False, "no uncaught JavaScript error", s.exceptions[0]["message"]
-        raise TestDefect(f"The browser engine cannot check {kind}")
+        if kind == "focus_visible":
+            shown, actual = focus_shown(page)
+            return shown, "the focused element is visible and shows its focus", actual
+        if kind == "file_downloaded":
+            return self._check_file(a)
+        if kind == "submit_accepted":
+            return self._check_submit(a)
+        if kind == "field_value":
+            want = _flat(str(a.value))
+            ok = self._poll(lambda: _flat(open_field(s, self._target(a))) == want)
+            return ok, f"{describe(a.target)} holds {a.value!r}", "it does" if ok else f"{open_field(s, a.target)[:200]!r}"
+        if kind.startswith("record_"):
+            return self._check_record(a)
+        raise unsupported_check(kind, "browser")
+
+    def _check_submit(self, a: Assertion) -> Verdict:
+        end = time.monotonic() + 4
+        while True:  # a message may take a moment, and a page may be on its way
+            verdict = submitted(self.s, self._target(a), self.sent)
+            if verdict[0] is not None or time.monotonic() >= end:
+                return verdict
+            self.s.page.wait_for_timeout(200)
+
+    def _check_record(self, a: Assertion) -> Verdict:
+        r = self.record
+        if r is None:
+            raise TestDefect(f"{a.kind} needs a find_record step before it")
+        if a.kind == "record_found":
+            return record_found(r)
+        if a.kind == "record_absent":
+            return record_absent(r)
+        if a.kind == "record_count":
+            want = f"number of such records {a.op} {a.number:g}"
+            if r.where not in ("list", "search"):
+                return None, want, "the record was not found in the list"
+            return compare(a.op, r.count, a.number), want, str(r.count)
+        want = f"the record shows {a.value!r}"
+        if not r.where:
+            return None, want, record_found(r)[2]
+
+        def shown() -> bool:
+            seen = look_for(self.s, str(a.value))
+            return seen["page"] or seen["field"]
+
+        ok = self._poll(shown)
+        return ok, want, "it does" if ok else f"{look_for(self.s, r.text)['around'] or 'nothing'!r}"
+
+    def _check_file(self, a: Assertion) -> Verdict:
+        if self.file is None:
+            self._poll(lambda: bool(self.s.downloads))
+        self._save_file()
+        want = "a file is downloaded" + (f", named like {a.value}" if a.value else "")
+        if a.number is not None:
+            want += f", with a size {a.op} {a.number:g} bytes"
+        f = self.file
+        if f is None:
+            return False, want, "no file was downloaded"
+        if f.error:
+            return False, want, f"{f.name} was offered but did not arrive: {f.error}"
+        ok = (not a.value or regex_found(str(a.value), f.name)) and (a.number is None or compare(a.op, f.size, a.number))
+        return ok, want, f"{f.name}, {f.size} bytes"
 
     @staticmethod
     def _target(a: Assertion):
@@ -292,7 +423,8 @@ class BrowserRunner(ScenarioRunner):
         r.failed_requests += [{k: x[k] for k in ("method", "url", "route", "status", "body")} for x in self.server_errors()]
         r.requests = [{"method": x["method"], "route": x["route"], "status": x["status"]}
                       for x in [*s.requests, *self.http.log] if x.get("resource_type", "") not in _ASSETS][:300]
-        r.console_errors = [x["message"] for x in s.exceptions][:50]
+        # The message is the first line: findings are grouped by it. The stack leads to the source.
+        r.console_errors = [x["message"].splitlines()[0] + ("\n" + x["stack"] if x["stack"] else "") for x in s.exceptions][:50]
         self.upload_network_log([{k: v for k, v in x.items() if k not in ("response", "body")}
                                  for x in [*s.requests, *self.http.log]])
         if s.console_errors or s.exceptions:
@@ -317,6 +449,8 @@ def _shown_or_not(shown: bool) -> str:
 
 
 def execute_scenario(ctx: JobContext) -> dict:
-    with BrowserSession(ctx, ctx.input.base_url, video=ctx.input.record_video, trace=True) as s:
+    session = BrowserSession(ctx, ctx.input.base_url, video=ctx.input.record_video, trace=True)
+    session.keep_downloads = True
+    with session as s:
         return BrowserRunner(ctx, s).run().model_dump(mode="json")
 

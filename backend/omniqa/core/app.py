@@ -5,21 +5,27 @@ import importlib
 import importlib.util
 import pkgutil
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 
 import structlog
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
-from prometheus_client import CONTENT_TYPE_LATEST, Histogram, generate_latest
+from fastapi.responses import JSONResponse
+from omniqa_contracts import tracing
+from opentelemetry.trace import SpanKind
 from sqlalchemy import text
 
 from .. import modules
+from . import metrics
+from .config import get_settings
 from .errors import AppError
 from .ids import new_id
 from .tenancy import app_engine
 
 log = structlog.get_logger()
-LATENCY = Histogram("omniqa_http_seconds", "API latency", ["method", "route", "status"])
+# Asked every few seconds by probes and idle workers. A lease that hands out a job gets its own span.
+UNTRACED = {"/healthz", "/readyz", "/internal/v1/jobs/lease"}
 
 
 def _error(request: Request, status: int, code: str, message: str, details=None) -> JSONResponse:
@@ -28,23 +34,57 @@ def _error(request: Request, status: int, code: str, message: str, details=None)
                         status_code=status, headers={"X-Request-Id": rid})
 
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    tracing.setup("omniqa-api", get_settings().otlp_endpoint)
+    stop_metrics = metrics.serve()
+    yield
+    stop_metrics()
+    tracing.shutdown()
+
+
+def _route(request: Request) -> str:
+    """The path template, for example /api/v1/projects/{project_id}. FastAPI leaves out an included router's prefix."""
+    route = getattr(request.scope.get("route"), "path", None)
+    if route is None:
+        return "unmatched"
+    prefix = next((p for p in ("/api/v1", "/internal/v1") if request.url.path.startswith(p + "/")), "")
+    return route if route.startswith(prefix) else prefix + route
+
+
+def _request_span(request: Request):
+    """Workers continue the trace of their job. A trace id from the public side is ignored."""
+    path = request.url.path
+    if path in UNTRACED or path.endswith("/heartbeat"):
+        return nullcontext()
+    parent = tracing.from_headers(request.headers) if path.startswith("/internal/") else None
+    return tracing.span(request.method, parent=parent, kind=SpanKind.SERVER, http_request_method=request.method,
+                        omniqa_request_id=request.state.request_id)
+
+
 def create_app() -> FastAPI:
-    app = FastAPI(title="OmniQA API", version="1.0.0", docs_url="/api/docs", openapi_url="/api/openapi.json")
+    app = FastAPI(title="OmniQA API", version="1.0.0", docs_url="/api/docs", openapi_url="/api/openapi.json",
+                  lifespan=_lifespan)
 
     @app.middleware("http")
     async def observe(request: Request, call_next):
         request.state.request_id = new_id("req")
         structlog.contextvars.bind_contextvars(request_id=request.state.request_id)
         started = time.perf_counter()
-        try:
-            response = await call_next(request)
-        except Exception:
-            log.exception("unhandled_error", path=request.url.path)
-            response = _error(request, 500, "internal", "Something went wrong on our side.")
-        finally:
-            structlog.contextvars.clear_contextvars()
-        route = getattr(request.scope.get("route"), "path", "unmatched")
-        LATENCY.labels(request.method, route, response.status_code).observe(time.perf_counter() - started)
+        with _request_span(request) as span:
+            try:
+                response = await call_next(request)
+            except Exception:
+                log.exception("unhandled_error", path=request.url.path)
+                response = _error(request, 500, "internal", "Something went wrong on our side.")
+            finally:
+                structlog.contextvars.clear_contextvars()
+            route = _route(request)
+            if span:
+                span.update_name(f"{request.method} {route}")
+                tracing.annotate(span, http_route=route)
+                tracing.finished(span, response.status_code)
+        metrics.LATENCY.labels(request.method, route, response.status_code).observe(time.perf_counter() - started)
         response.headers["X-Request-Id"] = request.state.request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -70,10 +110,6 @@ def create_app() -> FastAPI:
         with app_engine().connect() as c:
             c.execute(text("select 1"))
         return {"ok": True}
-
-    @app.get("/metrics", include_in_schema=False)
-    def metrics():
-        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     for m in sorted(x.name for x in pkgutil.iter_modules(modules.__path__)):
         name = f"{modules.__name__}.{m}.router"

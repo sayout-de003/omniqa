@@ -97,6 +97,7 @@ class EvidenceType(StrEnum):
     LOAD_REPORT = "load_report"
     SCAN_REPORT = "scan_report"
     DOWNLOAD = "download"  # a file the tested application offered
+    APP_BUILD = "app_build"  # an APK or a zipped .app that a person uploaded
 
 
 class Operation(StrEnum):
@@ -109,6 +110,7 @@ class Operation(StrEnum):
     REPAIR_VERIFY = "repair.verify"
     CONNECTION_CHECK = "connection.check"
     MOBILE_EXECUTE_SCENARIO = "mobile.execute_scenario"
+    MOBILE_DISCOVER = "mobile.discover"
     DATABASE_CHECK = "database.check"  # read-only consistency and constraint checks
     PERFORMANCE_LOAD = "performance.load"
     SECURITY_SCAN = "security.scan"  # static rules and vulnerable dependencies of a repository

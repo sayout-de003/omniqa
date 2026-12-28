@@ -25,6 +25,7 @@ class FeatureOut(BaseModel):
     status: str
     review: str
     merged_into_id: str | None
+    parent_id: str | None  # the area this belongs to; null for an area
     roles: list[str]
     risk: str
     last_observed_at: datetime | None
@@ -64,8 +65,9 @@ class FeaturePatch(BaseModel):
 class DiscoveryStart(BaseModel):
     environment_id: str
     repository_id: str | None = None
-    mode: Literal["autonomous", "guided", "targeted", "regression", "risk", "post_deployment"] = "autonomous"
-    focus_urls: list[str] = Field([], max_length=50)
+    mode: Literal["autonomous", "guided", "targeted", "regression", "risk", "post_deploy"] = "autonomous"
+    focus_urls: list[str] = Field([], max_length=50, description="Needed for guided exploration")
+    focus_features: list[str] = Field([], max_length=50, description="Feature ids, for targeted exploration")
 
 
 class DiscoveryRun(BaseModel):
@@ -103,7 +105,7 @@ def start_discovery(project_id: str, body: DiscoveryStart, ctx: Annotated[Ctx, D
             raise NotFound(f"{model.__name__} not found")
     run = create_run(ctx.db, organization_id=ctx.org_id, project_id=project_id, environment_id=body.environment_id,
                      kind="discovery", trigger="api" if ctx.principal.kind == "api_key" else "manual",
-                     config={"mode": body.mode, "focus_urls": body.focus_urls}, repository_id=body.repository_id,
+                     config={"exploration_mode": body.mode, "focus_urls": body.focus_urls, "focus_features": body.focus_features}, repository_id=body.repository_id,
                      created_by=ctx.principal.id)
     ctx.audit("discovery.start", "test_run", run.id)
     ctx.db.commit()

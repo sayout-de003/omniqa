@@ -1,21 +1,27 @@
 """Run lifecycle: creation, approval, state changes and the live event timeline."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import structlog
+from omniqa_contracts import tracing
 from omniqa_contracts.enums import TERMINAL_RUN, RunStatus
 from sqlalchemy import event, func, select
 from sqlalchemy.orm import Session
 from temporalio.service import RPCError
 
+from ...core import metrics
 from ...core.errors import AppError, Conflict, Invalid, NotFound
 from ...core.events import publish
+from ...core.tenancy import system_session, tenant_session
 from ...db import models as m
+from . import exploration
 
 log = structlog.get_logger()
-KINDS = {"full", "discovery", "regression", "targeted", "verify"}
-TRIGGERS = {"manual", "api", "schedule", "commit", "pull_request"}
+KINDS = {"full", "discovery", "regression", "targeted", "verify", "checks"}
+LOST_AFTER = timedelta(minutes=10)  # without a change of state; only then is the workflow looked up
+GIVE_UP_AFTER = timedelta(days=2)
+TRIGGERS = {"manual", "api", "schedule", "commit", "pull_request", "deployment"}
 
 _PROJECT_STATE = {
     RunStatus.ANALYZING: "discovering", RunStatus.DISCOVERING: "discovering", RunStatus.PLANNING: "planning",
@@ -27,6 +33,8 @@ _PROJECT_STATE = {
 def sensitive_reasons(env: m.Environment, config: dict[str, Any]) -> list[str]:
     """Why a person with runs:approve_sensitive has to approve this run. Empty = no approval needed."""
     reasons = []
+    if config.get("untrusted"):
+        reasons.append("The pull request comes from a fork.")
     if env.is_production:
         reasons.append("It runs against a production environment.")
     if config.get("allow_destructive") and not env.allow_destructive:
@@ -67,14 +75,23 @@ def create_run(db: Session, *, organization_id: str, project_id: str, environmen
         repository_id = repo.id if repo else None
     if kind == "targeted" and not config.get("scenario_ids"):
         raise Invalid("A targeted run needs scenario_ids.")
+    if kind in ("full", "discovery") and env.base_url:
+        exploration.check(db, project_id, env, config)
+    if config.get("compatibility"):
+        from ..defect_intelligence import compatibility
+
+        compatibility.check(db, project_id, config)
 
     from ..usage.service import check_run_allowed
 
-    check_run_allowed(db, organization_id=organization_id, project_id=project_id)
-    reasons = sensitive_reasons(env, config)
+    check_run_allowed(db, organization_id=organization_id, project_id=project_id, kind=kind)
+    from ..checks.service import approval_for_run
+
+    load_reasons, load_config = approval_for_run(db, project, env, kind, config)
+    reasons = sensitive_reasons(env, config) + load_reasons
     run = m.TestRun(
         organization_id=organization_id, project_id=project_id, environment_id=environment_id, repository_id=repository_id,
-        kind=kind, trigger=trigger, config=config | {"approval_reasons": reasons}, commit_sha=commit_sha, branch=branch,
+        kind=kind, trigger=trigger, config=config | load_config | {"approval_reasons": reasons}, commit_sha=commit_sha, branch=branch,
         pull_request=pull_request, application_version=config.get("application_version") or commit_sha,
         created_by=created_by, idempotency_key=key, status=RunStatus.QUEUED,
         status_detail="Waiting for approval." if reasons else "",
@@ -94,6 +111,10 @@ def approve(db: Session, run: m.TestRun, user_id: str | None) -> None:
         raise Conflict("This run is not waiting for approval.")
     if not user_id:
         raise Invalid("A person has to approve this run.")
+    from ..usage.service import check_run_allowed
+
+    # It starts to count now.
+    check_run_allowed(db, organization_id=run.organization_id, project_id=run.project_id, kind=run.kind)
     run.approved_by = user_id
     run.status_detail = ""
     emit(db, run.id, "run.approved", "Run approved.")
@@ -106,9 +127,34 @@ def start_workflow(run: m.TestRun) -> None:
     from ...workflows.client import start_run
 
     try:
-        start_run(run.organization_id, run.id)
+        # Temporal carries this span to the workflow and its activities.
+        with tracing.span("run.start", trace_id=run.trace_id, omniqa_run_id=run.id):
+            start_run(run.organization_id, run.id)
     except (AppError, RPCError) as e:
         log.error("run_start_deferred", run_id=run.id, error=str(e))
+
+
+def revive_lost_runs() -> int:
+    """Runs whose workflow no longer exists: Temporal lost its data, was restored from an older backup, or the workflow
+    was terminated. Every activity is idempotent, so a new workflow continues with the results that are already stored."""
+    from ...workflows.client import is_running
+    from ..jobs.service import cancel_for_run
+
+    with system_session() as db:
+        silent = list(db.scalars(select(m.TestRun).where(
+            m.TestRun.status.not_in(TERMINAL_RUN), m.TestRun.started_at.is_not(None),
+            m.TestRun.updated_at < m.now() - LOST_AFTER).order_by(m.TestRun.id).limit(200)))
+    lost = [r for r in silent if not is_running(r.id)]
+    for run in lost:
+        log.warning("run_workflow_lost", run_id=run.id, status=run.status)
+        if run.created_at > m.now() - GIVE_UP_AFTER:
+            start_workflow(run)
+            continue
+        with tenant_session(run.organization_id) as db:
+            row = db.get_one(m.TestRun, run.id)
+            cancel_for_run(db, run.id)
+            set_status(db, row, RunStatus.FAILED, "The run was interrupted and could not be continued. Start it again.")
+    return len(lost)
 
 
 def set_status(db: Session, run: m.TestRun, status: RunStatus, detail: str = "") -> None:
@@ -119,6 +165,7 @@ def set_status(db: Session, run: m.TestRun, status: RunStatus, detail: str = "")
     if status in TERMINAL_RUN:
         run.finished_at = m.now()
         run.pause_requested = False
+        metrics.after_commit(db, metrics.RUNS.labels(run.kind, str(status)).inc)
     if status in _PROJECT_STATE:
         project = db.get(m.Project, run.project_id)
         project.state = _PROJECT_STATE[status]

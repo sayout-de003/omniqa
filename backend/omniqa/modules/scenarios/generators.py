@@ -11,11 +11,13 @@ from dataclasses import dataclass, field
 from omniqa_contracts.discovery import ControlInfo, DiscoveryBundle, FormInfo, Observation, PageState
 from omniqa_contracts.enums import Severity as S
 from omniqa_contracts.enums import TestCategory as T
-from omniqa_contracts.scenario import Reload, ScenarioSpec, Step, Target, Upload
+from omniqa_contracts.scenario import FindRecord, Reload, ScenarioSpec, Step, Target, Upload
 
+from ..knowledge_graph.capabilities import of_control, of_form, single_object
 from ..knowledge_graph.paths import area, is_admin, match, segments
 from .build import (
     UNIQUE,
+    accepted,
     check,
     click,
     fill_form,
@@ -181,16 +183,18 @@ def _invalid_cases(form: FormInfo) -> Iterator[tuple[str, str, int, str, T, str,
 
 def _data_form(f: Facts, p: PageState, form: FormInfo) -> Iterator[ScenarioSpec]:
     prefix, label = f"form.{p.route}.{form.key}", form.name or f"{form.purpose} form"
-    feature = area("/register")[0] if form.purpose == "register" else area("/reset")[0] if form.purpose == "reset" else area(p.route)[0]
+    offer = of_form(form, p.route)
+    feature = offer.key if offer else area(p.route)[0]
     common = {"feature_key": feature, "user_role": f.role_for(p), "mutates_state": True}
     # Saving over a record that already existed cannot be undone.
-    existing = form.purpose == "edit" or "{" in p.route or re.search(r"setting|profile|account", p.route) is not None
+    single = single_object(p.route)
+    existing = single or form.purpose == "edit" or "{" in p.route or re.search(r"setting|profile|account", p.route) is not None
     writes = {**common, "destructive": existing}
     begin = start(f, p)
 
     yield spec(f"{prefix}.valid", f"{label} accepts valid data", T.FUNCTIONAL,
                [*begin, *fill_form(form), submit(form, no_5xx(S.CRITICAL), no_js_error(),
-                check("state_changed", "Submitting has a visible effect"))], priority=1, risk=S.HIGH, **writes)
+                check("state_changed", "Submitting has a visible effect"), accepted(form))], priority=1, risk=S.HIGH, **writes)
 
     required = [c for c in form.fields if c.required and c.input_type != "hidden" and c.kind != "file"]
     main = required[0] if required else next((c for c in form.fields if is_text(c) or is_email(c)), None)
@@ -226,7 +230,8 @@ def _data_form(f: Facts, p: PageState, form: FormInfo) -> Iterator[ScenarioSpec]
         if not limit or limit > 40:
             odd = f"Zoë 東京 🚀 {UNIQUE}"
             yield spec(f"{prefix}.unicode", f"{label} keeps accents, other scripts and emoji", T.BOUNDARY,
-                       [*begin, *fill_form(form, {i: odd}), submit(form, no_5xx()), *_find_in_list(f, p, odd, S.MEDIUM)], **writes)
+                       [*begin, *fill_form(form, {i: odd}), submit(form, no_5xx(), accepted(form)),
+                        *_kept(f, p, form, c, odd)], **writes)
             quoted = f"O'Brien \"100%\" \\ ; -- {UNIQUE}"
             yield spec(f"{prefix}.special_characters", f"{label} handles quotes and other special characters", T.NEGATIVE,
                        [*begin, *fill_form(form, {i: quoted}), submit(form, no_5xx(S.CRITICAL))], priority=2, risk=S.HIGH, **writes)
@@ -241,7 +246,12 @@ def _data_form(f: Facts, p: PageState, form: FormInfo) -> Iterator[ScenarioSpec]
             yield spec(f"{prefix}.very_long_text", f"{label} handles very long text", T.BOUNDARY,
                        [*begin, *fill_form(form, {i: "L" * 5000}), submit(form, no_5xx())], **writes)
 
-    if form.purpose == "create" and shown:
+    if single and shown and form.purpose in ("create", "edit") and not re.search(r"user_?name|login|handle", hint(shown[1])):
+        c = shown[1]
+        yield spec(f"{prefix}.keeps_value", f"{label}: a saved value is still there after a reload", T.DATA_INTEGRITY,
+                   [*begin, fill_step(c, valid_value(c)), submit(form, no_5xx(S.CRITICAL), accepted(form)),
+                    *_kept(f, p, form, c, valid_value(c), S.HIGH)], priority=1, risk=S.HIGH, **writes)
+    elif form.purpose == "create" and shown:
         yield from _record_scenarios(f, p, form, shown, prefix, common)
     if form.purpose == "register":
         email = next((c for c in form.fields if is_email(c)), None)
@@ -255,69 +265,94 @@ def _data_form(f: Facts, p: PageState, form: FormInfo) -> Iterator[ScenarioSpec]
             yield from _upload(f, p, form, i, c, prefix, writes)
 
 
-def _find_in_list(f: Facts, p: PageState, text: str, severity: S = S.HIGH):
-    target = f.list_page(p)
-    if target is None or not f.usable(target):
+def _kept(f: Facts, p: PageState, form: FormInfo, c: ControlInfo, value: str, severity: S = S.MEDIUM) -> list[Step]:
+    """Steps that read a saved value back unchanged: from the form itself, or from the record in its list."""
+    if single_object(p.route) or form.purpose == "edit":
+        return [go(p.url, check("field_value", f"{c.name or c.field_name} keeps the value", severity=severity, target=c.target, value=value))]
+    listed = _listing(f, p)
+    if listed is None or form.purpose != "create":
         return []
-    return [go(target.url, check("text_visible", "The saved record appears in the list", severity=severity, value=text))]
+    return [_locate(f, listed, c, UNIQUE, "Look for the record", check(
+        "record_shows", "The text is shown unchanged", severity=severity, value=value))]
+
+
+def _locate(f: Facts, listed: PageState, c: ControlInfo, text: str, title: str, *asserts, **kw) -> Step:
+    """Looks for a record in every place an application may show it."""
+    search = next((x for form in listed.forms if form.purpose == "search" for x in form.fields
+                   if x.kind == "input" and x.input_type != "hidden"), None)
+    return Step(title=title, do=FindRecord(text=text, list_url=listed.url, field_name=c.field_name or "", field_label=c.name,
+                                           search=search.target if search else None, **kw), assertions=list(asserts))
+
+
+def _listing(f: Facts, p: PageState) -> PageState | None:
+    listed = f.list_page(p)
+    return listed if listed and f.usable(listed) and not single_object(listed.route) else None
 
 
 def _record_scenarios(f: Facts, p: PageState, form: FormInfo, shown, prefix: str, common: dict) -> Iterator[ScenarioSpec]:
     """Life of a record the scenario creates itself, so nothing that already existed is touched."""
     i, c = shown
     value = valid_value(c)
-    created = [*start(f, p), *fill_form(form), submit(form, no_5xx(S.CRITICAL))]
-    listed = f.list_page(p)
-    if listed is None or not f.usable(listed):
+    listed = _listing(f, p)
+    if listed is None:
         return
-    label = area(p.route)[1]
+    created = [*start(f, p), *fill_form(form), submit(form, no_5xx(S.CRITICAL), accepted(form))]
+    label, home = area(p.route)[1], area(p.route)[0]
+    present = check("record_found", "The new record can be found", severity=S.HIGH)
     yield spec(f"{prefix}.persists", f"{label}: a new record is saved and listed", T.DATA_INTEGRITY,
-               [*created, *_find_in_list(f, p, value), click_reload(check(
-                   "text_visible", "The record is still there after a reload", severity=S.HIGH, value=value))],
+               [*created, _locate(f, listed, c, value, "Look for the new record", present),
+                click_reload(check("record_shows", "The record is still there after a reload", severity=S.HIGH, value=value))],
                priority=1, risk=S.HIGH, **common)
     yield spec(f"{prefix}.double_submit", f"{label}: submitting twice creates one record", T.RELIABILITY,
-               [*start(f, p), *fill_form(form), submit(form, no_5xx(), count=2), go(listed.url, check(
-                   "text_visible", "The record was created", severity=S.LOW, value=value), check(
-                   "element_count", "Exactly one record exists", severity=S.HIGH, target=Target(text=value), op="lte", number=1))],
+               [*start(f, p), *fill_form(form), submit(form, no_5xx(), count=2),
+                _locate(f, listed, c, value, "Count the new records", check(
+                    "record_count", "Exactly one record exists", severity=S.HIGH, op="lte", number=1), on_page=False)],
                priority=1, risk=S.HIGH, **common)
 
-    details = next((x for x in f.pages if area(x.route)[0] == area(p.route)[0] and x.route.rstrip("/").endswith("}")
+    details = next((x for x in f.pages if area(x.route)[0] == home and x.route.rstrip("/").endswith("}")
                     and f.role_for(x) == f.role_for(p)), None)
-    open_record = click(Target(text=value), "Open the new record")
+    opened = _locate(f, listed, c, value, "Open the new record", present, open=True)
     remove = next(((x, ctl) for x in (listed, details) if x for ctl in x.controls
                    if ctl.destructive_hint and re.search(r"delete|remove", ctl.name, re.I)), None)
     if remove and details and remove[0] is details:
+        # It has to be in the list first: only then does its absence mean anything.
         yield spec(f"{prefix}.delete", f"{label}: a deleted record is gone", T.FUNCTIONAL,
-                   [*created, go(listed.url), open_record, click(remove[1].target, "Delete the record", no_5xx()),
-                    go(listed.url, check("text_absent", "The deleted record is no longer listed", severity=S.HIGH, value=value))],
-                   priority=1, risk=S.HIGH, **common, destructive=True)
-    edit = next(((x, e) for x in f.pages if area(x.route)[0] == area(p.route)[0] for e in x.forms
+                   [*created, _locate(f, listed, c, value, "Open the new record", present, open=True, on_page=False),
+                    click(remove[1].target, "Delete the record", no_5xx()),
+                    _locate(f, listed, c, value, "Look for the deleted record", check(
+                        "record_absent", "The deleted record is no longer listed", severity=S.HIGH), on_page=False)],
+                   priority=1, risk=S.HIGH, **{**common, "feature_key": f"{home}.delete"}, destructive=True)
+    edit = next(((x, e) for x in f.pages if area(x.route)[0] == home for e in x.forms
                  if e.purpose == "edit" and e.submit), None)
     field_ = next((x for x in edit[1].fields if x.field_name and x.field_name == c.field_name), None) if edit else None
     if edit and field_:
         page = edit[0]
-        path = [open_record] if details is page else [open_record, click(Target(role="link", name="Edit"), "Open the edit page")]
+        path = [opened] if details is page else [opened, click(Target(role="link", name="Edit"), "Open the edit page")]
         changed = f"{value} changed" if (number_attr(c, "maxlength") or 99) > 45 else f"{UNIQUE}x"
         yield spec(f"{prefix}.edit", f"{label}: an edit is saved", T.DATA_INTEGRITY,
-                   [*created, go(listed.url), *path, fill_step(field_, changed), submit(edit[1], no_5xx()),
-                    go(listed.url, check("text_visible", "The changed value is shown", severity=S.HIGH, value=changed))],
-                   priority=1, risk=S.HIGH, **common)
+                   [*created, *path, fill_step(field_, changed), submit(edit[1], no_5xx(), accepted(edit[1])),
+                    _locate(f, listed, c, changed, "Look for the changed record", check(
+                        "record_found", "The changed value is shown", severity=S.HIGH))],
+                   priority=1, risk=S.HIGH, **{**common, "feature_key": f"{home}.edit"})
     search = next(((x, s) for x in (listed, *f.pages) for s in x.forms if s.purpose == "search" and s.submit
-                   and area(x.route)[0] == area(p.route)[0]), None)
+                   and area(x.route)[0] == home), None)
     box = next((x for x in search[1].fields if x.kind == "input" and x.input_type != "hidden"), None) if search else None
     if search and box:
         def find(q, *asserts):
             return [go(search[0].url), fill_step(box, q), submit(search[1], no_5xx(), *asserts)]
 
+        searching = {**common, "feature_key": f"{home}.search"}
+        # Whether the list shows this field has to be known before a search for it can fail.
+        known = _locate(f, listed, c, value, "Look for the new record", present, on_page=False)
         yield spec(f"{prefix}.search_finds", f"{label}: search finds a record and leaves out others", T.FUNCTIONAL,
-                   [*created, *find(value, check("text_visible", "The record is found", severity=S.HIGH, value=value)),
+                   [*created, known, *find(value, check("text_visible", "The record is found", severity=S.HIGH, value=value)),
                     *find(f"nothing-{UNIQUE}", check("element_absent", "A record that does not match is not shown", severity=S.HIGH,
                                                     target=Target(role="link", name=value)))],
-                   priority=1, risk=S.HIGH, **common)
+                   priority=1, risk=S.HIGH, **searching)
         if value.upper() != value:
             yield spec(f"{prefix}.search_case", f"{label}: search ignores upper and lower case", T.FUNCTIONAL,
-                       [*created, *find(value.replace("Omniqa", "OMNIQA"), check(
-                           "text_visible", "The record is found", severity=S.LOW, value=value))], priority=4, risk=S.LOW, **common)
+                       [*created, known, *find(value.replace("Omniqa", "OMNIQA"), check(
+                           "text_visible", "The record is found", severity=S.LOW, value=value))], priority=4, risk=S.LOW, **searching)
 
 
 def _upload(f: Facts, p: PageState, form: FormInfo, i: int, c: ControlInfo, prefix: str, common: dict) -> Iterator[ScenarioSpec]:
@@ -350,7 +385,9 @@ def _search(f: Facts, p: PageState, form: FormInfo) -> Iterator[ScenarioSpec]:
                      ("東京 🚀", "other scripts and emoji")):
         steps += [go(p.url), fill_step(box, q), submit(form, no_5xx(S.HIGH), no_js_error())]
         steps[-1].title = f"Search: {title}"
-    yield spec(f"{prefix}.search_robust", f"{name}: search handles unusual input", T.NEGATIVE, steps, **base(f, p, priority=2, risk=S.HIGH))
+    offer = of_form(form, p.route)
+    yield spec(f"{prefix}.search_robust", f"{name}: search handles unusual input", T.NEGATIVE, steps, **{
+        **base(f, p, priority=2, risk=S.HIGH), "feature_key": offer.key if offer else area(p.route)[0]})
 
 
 def _login(f: Facts, p: PageState, form: FormInfo) -> Iterator[ScenarioSpec]:
@@ -424,6 +461,23 @@ def access_scenarios(f: Facts) -> Iterator[ScenarioSpec]:
                        feature_key="auth.logout", user_role=role, priority=1, risk=S.HIGH)
 
 
+# ---------------------------------------------------------------- files
+def download_scenarios(f: Facts) -> Iterator[ScenarioSpec]:
+    """Only links with the `download` attribute: they state that they offer a file."""
+    done = set()
+    for p in f.pages:
+        for c in p.controls:
+            offer = of_control(c, p.route)
+            if c.kind != "link" or "download" not in c.attributes or not c.name or c.name in done or not f.usable(p):
+                continue
+            done.add(c.name)
+            got = [check("file_downloaded", "A file arrives", "specified", S.HIGH),
+                   check("file_downloaded", "The file is not empty", severity=S.MEDIUM, op="gt", number=0)]
+            yield spec(f"download.{p.route}.{slug(c.name)}", f"{c.name} on {p.route} delivers a file", T.FUNCTIONAL,
+                       [*start(f, p), click(c.target, f"Use {c.name}", no_5xx(), *got)],
+                       **{**base(f, p, priority=2, risk=S.MEDIUM), "feature_key": offer.key if offer else area(p.route)[0]})
+
+
 # ---------------------------------------------------------------- API calls seen in the browser, and guarded routes
 def observed_api_scenarios(f: Facts) -> Iterator[ScenarioSpec]:
     open_to_guest = {(r.method, r.route) for r in f.bundle.requests if r.role == GUEST and r.status and r.status < 400}
@@ -481,11 +535,15 @@ def observation_scenario(o: Observation) -> ScenarioSpec | None:
         return None
     # Replaying a click may repeat a write that exploration made.
     writes = bool(act) and o.kind == "server_error"
-    return spec(f"obs.{o.key}", o.title, T.REGRESSION, steps, feature_key=area(o.page_url or url)[0], user_role=role,
+    place = o.page_url or url
+    label = o.target.name or o.target.text or "" if o.target else ""
+    offer = of_control(ControlInfo(kind="button", name=label, target=o.target), place) if o.target and label else None
+    return spec(f"obs.{o.key}", o.title, T.REGRESSION, steps, feature_key=offer.key if offer else area(place)[0], user_role=role,
                 priority=1, risk=o.severity, mutates_state=writes, objective="Repeat a problem that was seen during exploration.")
 
 
 def generate(bundle: DiscoveryBundle, source_routes: list[SourceRoute] | None = None) -> list[ScenarioSpec]:
+    from .graphql import graphql_scenarios
     from .openapi import openapi_scenarios
 
     facts = Facts(bundle, source_routes or [])
@@ -493,7 +551,7 @@ def generate(bundle: DiscoveryBundle, source_routes: list[SourceRoute] | None = 
     bodies = set()
     observed = (s for o in bundle.observations if (s := observation_scenario(o)))
     for group in (observed, access_scenarios(facts), form_scenarios(facts), page_scenarios(facts),
-                  openapi_scenarios(facts), observed_api_scenarios(facts)):
+                  openapi_scenarios(facts), graphql_scenarios(facts), download_scenarios(facts), observed_api_scenarios(facts)):
         for s in group:
             body = (s.user_role, tuple(x.model_dump_json(exclude={"title"}) for x in s.steps))
             if s.key not in out and body not in bodies:

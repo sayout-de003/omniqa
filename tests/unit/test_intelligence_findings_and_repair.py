@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from omniqa_contracts.discovery import Observation, RouteInfo
 from omniqa_contracts.protocol import AssertionResult, RepairVerifyResult, ScenarioResult
 from omniqa_contracts.scenario import Assertion
 
@@ -17,6 +18,7 @@ from omniqa.modules.defect_intelligence.classify import (  # noqa: E402
     scenario_finding_key,
 )
 from omniqa.modules.defect_intelligence.correlate import SourceIndex, correlate, frames  # noqa: E402
+from omniqa.modules.defect_intelligence.service import observation_key  # noqa: E402
 from omniqa.modules.repair.drafting import to_patch  # noqa: E402
 from omniqa.modules.repair.review import parse, review  # noqa: E402
 from omniqa.modules.repair.service import evaluate  # noqa: E402
@@ -91,6 +93,23 @@ def test_missing_guard_is_reported_and_compared_with_similar_routes():
     assert any("/admin/audit" in b for b in c.basis)
     guarded = correlate(SourceIndex(analysis()), access_failure=True, page_route="/admin/audit")
     assert not guarded.text
+
+
+def test_signing_in_is_setup_and_the_failing_page_comes_first():
+    a = analysis()
+    ref = a.routes[0].ref
+    a.routes += [RouteInfo(kind="backend", method=m, path="/login", ref=ref.model_copy(update={"path": "shop/auth.py"})) for m in ("GET", "POST")]
+    used = [{"method": "POST", "route": "/login"}, {"method": "POST", "route": "/exports"}, {"method": "GET", "route": "/admin/users"}]
+    lines = [x.ref.line_start for x in correlate(SourceIndex(a), requests=used, page_route="/admin/users").locations]
+    assert lines == [5, 20]
+    assert correlate(SourceIndex(a), requests=used, page_route="/login").locations[0].ref.path == "shop/auth.py"
+
+
+def test_a_script_error_is_one_finding_whether_seen_or_tested():
+    o = Observation(kind="js_exception", key="js_exception:/p:1", title="JavaScript error", detail="stack", severity="medium",
+                    data={"message": "TypeError: x is null"})
+    r = ScenarioResult(status="failed", assertions=[failed("no_console_error", "universal")], console_errors=["TypeError: x is null\n    at /static/a.js:5:8"])
+    assert observation_key(o) == scenario_finding_key("page.p", r)
 
 
 def test_no_source_and_ambiguous_files_give_no_guess():

@@ -1,0 +1,44 @@
+# Put the OMNIQA_ variables in a variable group named "omniqa" and mark OMNIQA_API_KEY as secret.
+# Leave "Make secrets available to builds of forks" off.
+trigger:
+  branches:
+    include: [main]
+pr:
+  branches:
+    include: ["*"]
+
+variables:
+  - group: omniqa
+
+jobs:
+  - job: omniqa
+    displayName: OmniQA
+    timeoutInMinutes: 75
+    condition: ne(variables['System.PullRequest.IsFork'], 'True')
+    pool:
+      vmImage: ubuntu-latest
+    steps:
+      - task: UsePythonVersion@0
+        inputs:
+          versionSpec: "3.12"
+      - script: pip install "${OMNIQA_CLI_PACKAGE:?}" typer
+        displayName: Install the OmniQA CLI
+      - script: |
+          # For a pull request Azure checks out a merge commit. These name the real one.
+          export OMNIQA_COMMIT="${SYSTEM_PULLREQUEST_SOURCECOMMITID:-$BUILD_SOURCEVERSION}"
+          branch="${SYSTEM_PULLREQUEST_SOURCEBRANCH:-$BUILD_SOURCEBRANCH}"
+          export OMNIQA_BRANCH="${branch#refs/heads/}"
+          export OMNIQA_PULL_REQUEST="${SYSTEM_PULLREQUEST_PULLREQUESTNUMBER:-${SYSTEM_PULLREQUEST_PULLREQUESTID:-}}"
+          sh .omniqa/omniqa-ci.sh
+        displayName: OmniQA
+        env:
+          OMNIQA_API_KEY: $(OMNIQA_API_KEY) # secret variables are passed on only when they are named
+      - task: PublishTestResults@2
+        condition: succeededOrFailed()
+        inputs:
+          testResultsFormat: JUnit
+          testResultsFiles: omniqa-report/junit.xml
+          testRunTitle: OmniQA
+      - publish: omniqa-report
+        artifact: omniqa-report
+        condition: succeededOrFailed()

@@ -6,6 +6,7 @@ import csv
 import io
 import re
 from typing import Any
+from urllib.parse import quote
 from xml.etree import ElementTree as ET  # noqa: S405 - only writes XML
 
 from jinja2 import Environment as Jinja
@@ -157,14 +158,19 @@ def _cell(v: Any) -> str:
 def to_csv(r: dict[str, Any]) -> str:
     out = io.StringIO()
     w = csv.writer(out)
-    w.writerow(["type", "id", "title", "category", "status", "severity", "confidence", "detail"])
+    w.writerow(["type", "id", "title", "category", "status", "severity", "confidence", "detail", "basis"])
     for e in r["executions"]:
         w.writerow(map(_cell, ["execution", e["id"], e["title"], e["category"], "flaky" if e["flaky"] else e["status"],
-                               "", "", e["summary"]]))
+                               "", "", e["summary"], "measured"]))
     for f in r["findings"]:
         w.writerow(map(_cell, ["finding", f["id"], f["title"], f["classification"], f["status"], f["severity"],
-                               f["confidence"], f["actual"]]))
+                               f["confidence"], f["actual"], _basis(f)]))
     return out.getvalue()
+
+
+def _basis(f: dict[str, Any]) -> str:
+    """Correlation and models conclude; assertions and runtime signals measure."""
+    return "measured" if f["evidence_level"] in ("deterministic", "runtime") else "inferred"
 
 
 def _xml(s: Any) -> str:
@@ -197,13 +203,14 @@ def to_sarif(r: dict[str, Any]) -> dict[str, Any]:
         if f["status"] == "dismissed":
             continue
         result: dict[str, Any] = {
-            "ruleId": f["classification"], "level": level.get(f["severity"], "note"),
+            # A check names its own rule; code scanning tools group and suppress results by it.
+            "ruleId": next((s["rule"] for s in f["source_refs"] if s.get("rule")), f["classification"]), "level": level.get(f["severity"], "note"),
             "message": {"text": f["title"] + (f"\n{f['description']}" if f["description"] else "")},
             "partialFingerprints": {"omniqaFindingId": f["id"]},
             "properties": {k: f[k] for k in ("severity", "confidence", "evidence_level", "page_url")},
         }
         locations = [{"physicalLocation": {
-            "artifactLocation": {"uri": s["path"]}, "region": {"startLine": max(1, s.get("line_start") or 1)}}}
+            "artifactLocation": {"uri": quote(s["path"])}, "region": {"startLine": max(1, s.get("line_start") or 1)}}}
             for s in f["source_refs"] if s.get("path")]
         if locations:
             result["locations"] = locations[:1]
@@ -220,31 +227,35 @@ body{font:15px/1.5 system-ui,sans-serif;color:#1c2024;max-width:60rem;margin:2re
 h1{font-size:1.6rem}h2{font-size:1.2rem;margin-top:2rem}table{border-collapse:collapse;width:100%}
 th,td{text-align:left;padding:.4rem .6rem;border-bottom:1px solid #d9dce0;vertical-align:top}
 article{border:1px solid #d9dce0;border-radius:6px;padding:1rem;margin:1rem 0;break-inside:avoid}
+.b{display:inline-block;font-size:.8rem;font-weight:400;padding:0 .4rem;border:1px solid #1c2024;border-radius:3px}
+.b.inferred{border-style:dashed;font-style:italic;background:#fff4d6}.i{border-left:3px dashed #b98900;padding-left:.7rem}
 article h3{margin:0 0 .3rem;font-size:1.05rem}.m{color:#5b6470}pre{white-space:pre-wrap;overflow-wrap:anywhere}
 </style></head><body>
 {% macro cov(name, c) %}<tr><th scope="row">{{ name }}</th><td>{% if c.percent is none %}Not measured
 {%- if c.note %}. {{ c.note }}{% endif %}{% else %}{{ c.covered }} of {{ c.total }} ({{ c.percent }}%){% endif %}</td></tr>{% endmacro %}
+{% macro badge(b) %}<span class="b {{ b }}">{{ b|capitalize }}</span>{% endmacro %}
 <h1>{{ r.run.project }} test report</h1>
 <p class="m">{{ r.run.environment }}, {{ r.run.base_url }}. Status: {{ r.run.status }}.
 {% if r.run.commit_sha %}Commit {{ r.run.commit_sha[:12] }}.{% endif %} Finished {{ r.run.finished_at or "not yet" }}.</p>
 {% set n = r.summary.executions %}
-<h2>Results</h2><p>{{ n.passed }} passed, {{ n.failed }} failed, {{ n.flaky }} flaky, {{ n.skipped }} skipped,
+<h2>Results {{ badge("measured") }}</h2><p>{{ n.passed }} passed, {{ n.failed }} failed, {{ n.flaky }} flaky, {{ n.skipped }} skipped,
 {{ n.not_evaluated }} not evaluated.</p>
 {% if r.summary.problems %}<ul>{% for p in r.summary.problems %}<li>{{ p }}</li>{% endfor %}</ul>{% endif %}
 {% if r.gate.rules %}<h2>Quality gate: {{ "passed" if r.gate.passed else "failed" }}</h2><table>
 {% for g in r.gate.rules %}<tr><td>{{ "Pass" if g.passed else "Fail" }}</td><td>{{ g.description }}</td><td>{{ g.detail }}</td></tr>
 {% endfor %}</table>{% endif %}
-<h2>Coverage</h2><table>{{ cov("Features exercised", r.summary.coverage.features) }}
+<h2>Coverage {{ badge("measured") }}</h2><table>{{ cov("Features exercised", r.summary.coverage.features) }}
 {{ cov("Scenarios evaluated", r.summary.coverage.scenarios) }}{{ cov("Selected scenarios that finished", r.summary.coverage.execution) }}
 {{ cov("Backend routes requested", r.summary.coverage.source) }}</table><p class="m">{{ r.limits }}</p>
-<h2>Findings</h2>{% for f in r.findings %}<article><h3>{{ f.title }}</h3>
+<h2>Findings</h2>{% for f in r.findings %}<article><h3>{{ f.title }} {{ badge(basis(f)) }}</h3>
 <p class="m">{{ f.classification|replace("_", " ") }}. Severity {{ f.severity }}, confidence {{ f.confidence }}.
 Reproduced {{ f.reproduced_count }} of {{ f.attempted_count }} times. {{ f.page_url }}</p>
 {% if f.description %}<p>{{ f.description }}</p>{% endif %}
 {% if f.expected %}<p>Expected: {{ f.expected }}</p>{% endif %}{% if f.actual %}<p>Actual: {{ f.actual }}</p>{% endif %}
 {% if f.reproduction %}<ol>{% for s in f.reproduction %}<li>{{ s }}</li>{% endfor %}</ol>{% endif %}
-{% for s in f.source_refs %}<p><code>{{ s.path }}:{{ s.line_start }}</code></p>{% endfor %}
+{% if f.root_cause.text or f.source_refs|selectattr("path", "defined")|list %}<div class="i"><p>{{ badge("inferred") }} Where to look. This is not confirmed.</p>
 {% if f.root_cause.text %}<p>Likely cause ({{ f.root_cause.confidence }} confidence): {{ f.root_cause.text }}</p>{% endif %}
+{% for s in f.source_refs if s.path %}<p><code>{{ s.path }}:{{ s.line_start or 1 }}</code></p>{% endfor %}</div>{% endif %}
 </article>{% else %}<p>No findings in this run.</p>{% endfor %}
 <h2>Scenarios</h2><table><tr><th>Scenario</th><th>Category</th><th>Result</th><th>Detail</th></tr>
 {% for e in r.executions %}<tr><td>{{ e.title }}</td><td>{{ e.category }}</td>
@@ -255,4 +266,4 @@ Reproduced {{ f.reproduced_count }} of {{ f.attempted_count }} times. {{ f.page_
 
 
 def to_html(r: dict[str, Any]) -> str:
-    return _HTML.render(r=r)
+    return _HTML.render(r=r, basis=_basis)

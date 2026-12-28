@@ -23,6 +23,7 @@ NAV = '<nav><a href="/">Home</a> <a href="/items">Items</a> <a href="/gone">Old 
 
 class Site(http.server.BaseHTTPRequestHandler):
     log: list = []
+    notes: list = []
 
     def page(self, body: str, status: int = 200, headers: dict | None = None):
         data = (f'<!doctype html><html lang="en"><title>Fixture</title><body>{NAV if "nonav" not in body else ""}{body}</body></html>').encode()
@@ -65,6 +66,31 @@ class Site(http.server.BaseHTTPRequestHandler):
             self.reply(303, headers={"Location": "/login"})
         elif path == "/wide":
             self.page('<h1>Wide</h1><div style="width:3000px">wide</div><img src=data:, width=9 height=9><input>')
+        elif path == "/tools":
+            self.page("""nonav<h1>Tools</h1><p id=out></p><script>const say = t => { out.textContent = t }</script>
+              <button oncontextmenu="say('menu');return false">Right</button><button ondblclick="say('double')">Double</button>
+              <div id=a draggable=true style="width:80px;height:30px" ondragstart="event.dataTransfer.setData('text','x')">Card</div>
+              <div id=b style="width:200px;height:80px" ondragover="event.preventDefault()" ondrop="event.preventDefault();say('dropped')">Bin</div>
+              <a href="/file" download>Get file</a><button onclick="window.print()">Print</button>
+              <button onclick="navigator.clipboard?.writeText('x')">Copy</button><button onclick="window.open('/items')">New window</button>""")
+        elif path == "/file":
+            self.reply(200, b"a,b", {"Content-Type": "text/csv", "Content-Disposition": 'attachment; filename="report.csv"'})
+        elif path == "/keys":
+            self.page("""nonav<h1>Keys</h1><style>.plain:focus{outline:none}</style><button class=plain>Plain</button>
+              <span onclick="1">Mouse only</span><textarea aria-label=Trap onkeydown="if(event.key!='x')event.preventDefault()"></textarea>
+              <button>After the trap</button>""")
+        elif path == "/theme":
+            self.page("""nonav<h1>Theme</h1><style>body{background:#fff;color:#111}@media(prefers-color-scheme:dark){body{background:#111;color:#222}}
+              @keyframes m{to{transform:translateX(200px)}}#mv{width:20px;height:20px;background:red;animation:m 1s infinite alternate}
+              .o{position:absolute;top:150px;left:20px}</style><div id=mv></div><div id=card>Card text</div>
+              <p class=o>First text here</p><p class=o>Other text here</p>""")
+        elif path == "/expired":
+            self.reply(303, headers={"Location": "/login"})
+        elif path == "/ff":
+            self.page("nonav<h1 id=h></h1><script>h.textContent = navigator.userAgent.includes('Firefox') ? 'Broken' : 'Fine'</script>")
+        elif path == "/notes":
+            rows = "".join(f"<li>{n}</li>" for n in type(self).notes)
+            self.page(f"nonav<h1>Notes</h1><ul>{rows}</ul><form method=post action=/notes><label>Text <input name=text></label><button>Add</button></form>")
         elif path == "/api/crash":
             self.reply(500, b'{"error":"boom"}', {"Content-Type": "application/json"})
         elif path == "/api/items":
@@ -81,6 +107,12 @@ class Site(http.server.BaseHTTPRequestHandler):
                 self.reply(303, headers={"Location": "/members", "Set-Cookie": "session=ok; Path=/"})
             else:
                 self.page("<p role=alert>Wrong</p><form method=post><input type=email name=email><input type=password name=password></form>")
+        elif self.path == "/notes":
+            self.notes.insert(0, parse_qs(body)["text"][0])
+            self.reply(303, headers={"Location": "/notes"})
+        elif self.path == "/graphql":
+            schema = {"queryType": {"name": "Query"}, "mutationType": None, "types": [{"kind": "OBJECT", "name": "Query", "fields": []}]}
+            self.reply(200, json.dumps({"data": {"__schema": schema}}).encode(), {"Content-Type": "application/json"})
         elif self.path == "/api/login":
             ok = json.loads(body).get("password") == "S3cret!pw"
             self.reply(200 if ok else 401, b'{"access_token":"tok-1234567890"}' if ok else b"{}")
@@ -110,7 +142,7 @@ class FakeApi:
 
 @pytest.fixture
 def lab(tmp_path):
-    Site.log = []
+    Site.log, Site.notes = [], []
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
@@ -279,3 +311,97 @@ def test_audit(lab):
     other = {f"{lab.base}/wide|1280x800": shots["1280x800"]}
     changed = audit(lab.make(Operation.BROWSER_AUDIT, {"urls": ["/wide"], "checks": ["visual"], "baselines": other}))
     assert [o["kind"] for o in changed["observations"]] == ["visual_diff"]
+
+
+# ---------------------------------------------------------------- more gestures, downloads, records
+def reads(value):
+    return {"kind": "text_visible", "value": value}
+
+
+def test_other_buttons_double_click_and_drag(lab):
+    r = execute(lab, [go("/tools"), click("Right", reads("menu"), button="right"), click("Double", reads("double"), double=True),
+                      step({"action": "drag", "target": {"css": "#a"}, "to": {"css": "#b"}}, reads("dropped"))])
+    assert r["status"] == "passed", r["summary"]
+
+
+def test_download_is_kept_and_a_missing_one_is_blocked(lab):
+    get = {"action": "download", "target": {"role": "link", "name": "Get file"}}
+    r = execute(lab, [go("/tools"), step(get, {"kind": "file_downloaded", "value": r"report\.csv"}, {"kind": "file_downloaded", "op": "gt", "number": 2})])
+    assert r["status"] == "passed", r["summary"]
+    assert any(data == b"a,b" for _, data in lab.api.stored.values())
+    r = execute(lab, [go("/tools"), step({"action": "download", "target": {"role": "button", "name": "Double"}})])
+    assert (r["status"], r["failure_classification"]) == ("blocked", "test_defect")
+
+
+def test_a_mobile_step_is_blocked_in_the_browser(lab):
+    r = execute(lab, [go("/tools"), step({"action": "swipe", "direction": "up"})])
+    assert (r["status"], r["failure_classification"]) == ("blocked", "test_defect")
+
+
+@pytest.mark.parametrize("name", ["Print", "Copy", "New window"])
+def test_effects_outside_the_page_are_a_reaction(lab, name):
+    r = execute(lab, [go("/tools"), click(name, "state_changed")])
+    assert r["status"] == "passed", r["summary"]
+
+
+def test_a_saved_record_is_found_and_a_missing_one_is_not(lab):
+    save = [go("/notes"), step({"action": "fill", "target": {"label": "Text"}, "value": "Milk {{unique}}"}),
+            click("Add", {"kind": "submit_accepted", "target": {"role": "button", "name": "Add"}})]
+    find = {"action": "find_record", "text": "Milk {{unique}}", "list_url": "/notes", "field_name": "text", "field_label": "Text"}
+    r = execute(lab, [*save, step(find, "record_found")])
+    assert r["status"] == "passed", r["summary"]
+    r = execute(lab, [*save, step({**find, "text": "Never saved {{unique}}"}, "record_found")])
+    assert r["status"] != "passed"
+
+
+def test_a_session_that_ends_at_once_is_not_a_defect(lab):
+    r = execute(lab, [go("/expired", reads("Expired"))], user_role="member")
+    assert r["status"] == "blocked" and r["failure_classification"] != "application_failure"
+
+
+# ---------------------------------------------------------------- keyboard, themes, components
+def kinds_of(out):
+    return {o["kind"]: o for o in out["observations"]}
+
+
+def test_keyboard_audit(lab):
+    found = kinds_of(audit(lab.make(Operation.BROWSER_AUDIT, {"urls": ["/keys"], "checks": ["accessibility"]})))
+    assert "focus_trap" in found and found["focus_trap"]["data"]["wcag"] == ["wcag212"]
+    assert found["focus_not_visible"]["data"]["oracle"] == "heuristic"
+    clean = kinds_of(audit(lab.make(Operation.BROWSER_AUDIT, {"urls": ["/items"], "checks": ["accessibility"]})))
+    assert not {"focus_trap", "keyboard_unreachable", "focus_not_visible"} & clean.keys()
+
+
+def test_components_themes_motion_and_overlap(lab):
+    given = {"urls": ["/theme"], "checks": ["accessibility", "layout", "visual"], "components": ["#card"], "color_schemes": ["light", "dark"], "reduced_motion": True}
+    out = audit(lab.make(Operation.BROWSER_AUDIT, given))
+    found = kinds_of(out)
+    assert "overlap" in found and "motion_not_reduced" in found
+    assert any(o["data"].get("theme") == "dark" for o in out["observations"] if o["kind"] == "axe_violation")
+    views = {m.data["viewport"] for m, _ in lab.api.stored.values() if m.data.get("baseline_candidate")}
+    assert any(v.endswith(";dark") for v in views) and any(";c-" in v for v in views) and "1280x800" in views
+
+
+# ---------------------------------------------------------------- exploration modes and GraphQL
+def test_guided_exploration_stays_near_its_pages(lab):
+    b = bundle_of(lab, discover(lab.make(Operation.BROWSER_DISCOVER, {"mode": "guided", "focus_urls": ["/items"]})))
+    assert "/items" in {p["route"] for p in b["pages"]} and ("GET", "/api/crash") not in lab.log
+
+
+def test_targeted_exploration_leaves_other_pages_alone(lab):
+    b = bundle_of(lab, discover(lab.make(Operation.BROWSER_DISCOVER, {"mode": "targeted", "focus_urls": ["/items"]})))
+    assert {p["route"] for p in b["pages"]} <= {"/items", "/items/{id}"}
+
+
+def test_graphql_schema_is_read(lab):
+    b = bundle_of(lab, discover(lab.make(Operation.BROWSER_DISCOVER, {"graphql_url": f"{lab.base}/graphql"})))
+    assert b["graphql"]["queryType"]["name"] == "Query" and b["graphql_url"].endswith("/graphql")
+
+
+def test_another_browser(lab):
+    def run(browser):
+        return run_browser(lab.make(Operation.BROWSER_EXECUTE_SCENARIO, scenario([go("/ff", reads("Fine"))]) | {"browser": browser}))
+
+    assert run(None)["status"] == run("webkit")["status"] == "passed"
+    r = run("firefox")
+    assert (r["status"], r["environment"]["browser"]) == ("failed", "firefox")

@@ -18,6 +18,8 @@ class Triggers(BaseModel):
     model_config = ConfigDict(extra="forbid")
     pull_request: bool = True
     commit: bool = True
+    deployment: bool = Field(True, description="After a deployment to an environment with the same name or host")
+    fork_pull_request: bool = Field(True, description="Needs pull_request too. Always waits for a person's approval")
 
 
 class GatePolicy(BaseModel):
@@ -50,6 +52,15 @@ def put_gate(project_id: str, body: GatePolicy, ctx: Annotated[Ctx, Depends(requ
     return body
 
 
+async def read_body(request: Request) -> bytes:
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY:
+            raise AppError("The payload is too large.", code="too_large")
+    return bytes(body)
+
+
 @router.post("/ci/github/webhook", status_code=202)
 async def github_webhook(request: Request) -> dict[str, Any]:
     from ...adapters.github import verify_webhook
@@ -57,11 +68,7 @@ async def github_webhook(request: Request) -> dict[str, Any]:
     secret = service.webhook_secret()
     if not secret:
         raise Unavailable("GitHub webhooks are not configured.")
-    body = b""
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > MAX_BODY:
-            raise AppError("The payload is too large.", code="too_large")
+    body = await read_body(request)
     if not verify_webhook(secret, body, request.headers.get("x-hub-signature-256", "")):
         raise Unauthenticated("Invalid webhook signature")
     try:

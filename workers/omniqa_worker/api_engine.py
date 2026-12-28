@@ -3,17 +3,16 @@
 from omniqa_contracts.scenario import Assertion, Extract, HttpRequest, Login, Navigate, WaitFor
 
 from .common import route_of
-from .errors import TestDefect
 from .runtime import JobContext
-from .scenario_runner import ScenarioRunner, Verdict, regex_found
+from .scenario_runner import ScenarioRunner, Verdict, regex_found, unsupported_check, unsupported_step
 
 
 class ApiRunner(ScenarioRunner):
     def perform(self, action) -> None:
         if isinstance(action, HttpRequest):
-            self.responses = self.http.send(action, self.login.auth(action.auth_role or self.role))
+            self.responses = self.send_as(action, action.auth_role or self.role)
         elif isinstance(action, Navigate):
-            self.responses = self.http.send(HttpRequest(method="GET", url=action.url), self.login.auth(self.role))
+            self.responses = self.send_as(HttpRequest(method="GET", url=action.url), self.role)
         elif isinstance(action, Login):
             self.login.auth(action.role)
             self.role = action.role
@@ -22,7 +21,7 @@ class ApiRunner(ScenarioRunner):
         elif isinstance(action, WaitFor) and action.milliseconds is not None:
             self.ctx._cancel.wait(action.milliseconds / 1000)
         else:
-            raise TestDefect(f"The API engine cannot perform {action.action}")
+            raise unsupported_step(action.action, "API")
 
     def check(self, a: Assertion) -> Verdict:
         if (verdict := self.check_http(a)) is not None:
@@ -39,7 +38,7 @@ class ApiRunner(ScenarioRunner):
             return found == want, f"body {'contains' if want else 'does not contain'} {a.value!r}", "found" if found else "not found"
         if a.kind in ("url_matches", "url_not_matches"):
             return regex_found(str(a.value), last.url) == (a.kind == "url_matches"), f"{a.kind} {a.value}", last.url
-        raise TestDefect(f"The API engine cannot check {a.kind}")
+        raise unsupported_check(a.kind, "API")
 
     def finish(self) -> None:
         self.result.requests = [{k: x[k] for k in ("method", "route", "status")} for x in self.http.log]

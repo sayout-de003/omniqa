@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -43,16 +44,33 @@ class UserOut(BaseModel):
     email_verified_at: datetime | None
 
 
+class MfaChallenge(BaseModel):
+    """The password was right. Send the challenge with a second factor to /auth/mfa/verify within five minutes."""
+
+    mfa_required: Literal[True] = True
+    challenge: str
+    methods: list[str] = Field(description="totp | passkey | recovery_code")
+
+
 class OrganizationBrief(BaseModel):
     id: str
     name: str
     slug: str
     role: str
     permissions: list[str]
+    access: str = Field("ok", description="ok | mfa_required | sso_required: what this session still lacks to enter")
+
+
+class SessionBrief(BaseModel):
+    method: str = Field(description="password | sso")
+    limited_to_organization_id: str | None = Field(description="Set for single sign-on: valid only there")
+    mfa: bool
+    step_up_until: datetime | None = Field(description="Sensitive actions work until then without confirming again")
 
 
 class MeOut(BaseModel):
     user: UserOut
+    session: SessionBrief
     organizations: list[OrganizationBrief]
 
 
@@ -62,6 +80,7 @@ class SessionOut(BaseModel):
     user_agent: str
     created_at: datetime
     expires_at: datetime
+    method: str
     current: bool
 
 

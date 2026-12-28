@@ -1,4 +1,4 @@
-"""JavaScript that reads the page. It never changes it."""
+"""JavaScript that reads the page. It never changes the document; only the focus checks move the focus."""
 
 COMMON = r"""
 const visible = e => { const s = getComputedStyle(e), r = e.getBoundingClientRect();
@@ -6,6 +6,25 @@ const visible = e => { const s = getComputedStyle(e), r = e.getBoundingClientRec
 const clean = s => (s || '').replace(/\s+/g, ' ').trim().slice(0, 120);
 const DIALOG = 'dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]';
 """
+
+# Effects of a control that leave the page as it is: the print dialog, the clipboard, a new window, sound, full screen.
+# Each one is counted and then happens as usual.
+EFFECTS = r"""(() => { let n = 0;
+  Object.defineProperty(window, '__omniqa_effects', { get: () => n });
+  const count = (o, name) => { const f = o && o[name]; if (typeof f !== 'function') return;
+    try { o[name] = function (...a) { n++; return f.apply(this, a); }; } catch {} };
+  count(window, 'print'); count(window, 'open');
+  const clip = window.Clipboard && Clipboard.prototype; for (const f of ['write', 'writeText', 'read', 'readText']) count(clip, f);
+  count(window.Navigator && Navigator.prototype, 'share');
+  count(window.HTMLMediaElement && HTMLMediaElement.prototype, 'play');
+  count(window.Element && Element.prototype, 'requestFullscreen');
+  for (const e of ['copy', 'cut', 'fullscreenchange']) addEventListener(e, () => { n++; }, true);
+})()"""
+
+# Whether the page treats the visitor as signed in: it offers to sign out, or shows who they are.
+SIGNED_IN = r"""user => [...document.querySelectorAll('a,button,input[type=submit]')].some(e =>
+    /\b(log|sign)[\s_-]?(out|off)\b/i.test((e.innerText || e.value || '') + ' ' + (e.getAttribute('href') || '')))
+  || (user.length > 3 && document.body.innerText.toLowerCase().includes(user.toLowerCase()))"""
 
 # What counts as a visible change after an action.
 FINGERPRINT = "() => {" + COMMON + r"""
@@ -18,7 +37,7 @@ FINGERPRINT = "() => {" + COMMON + r"""
   const media = [...document.querySelectorAll('video,audio')].map(e => e.paused).join();
   const shown = document.body ? document.body.innerText : '';
   const n = document.querySelectorAll('*').length;
-  return [location.href, d, flags, fields, media, n, document.documentElement.className, document.body?.className,
+  return [location.href, d, flags, fields, media, n, window.__omniqa_effects || 0, document.documentElement.className, document.body?.className,
           document.documentElement.dataset.theme, Math.round(scrollY / 50), shown].join('\u0001');
 }"""
 
@@ -115,10 +134,26 @@ LAYOUT = "() => {" + COMMON + r"""
     if (s.position === 'fixed' || s.position === 'sticky') continue;
     covered.push([say(e), say(t)]);
   }
+  // Text drawn over other text. Only the boxes of the text itself count, not those of the elements around it.
+  const see = e => { for (let x = e; x && x !== document.body; x = x.parentElement) { const s = getComputedStyle(x);
+      if (+s.opacity <= 0.05 || s.position === 'fixed' || s.position === 'sticky' || x.getAttribute('aria-hidden') === 'true' || /inset\((50|100)%|rect\(0/.test(s.clipPath + s.clip)) return false; }
+    return visible(e); };
+  const texts = modal ? [] : [...document.body.querySelectorAll('*')].filter(e => !/^(SCRIPT|STYLE|OPTION|NOSCRIPT)$/.test(e.tagName)
+      && [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim())).slice(0, 1500).filter(see).slice(0, 600).map(e => {
+    const n = [...e.childNodes].find(c => c.nodeType === 3 && c.data.trim()), g = document.createRange(); g.selectNodeContents(n);
+    const clip = e.getBoundingClientRect(), b = g.getBoundingClientRect(), hides = getComputedStyle(e).overflow !== 'visible';
+    return { e, l: hides ? Math.max(b.left, clip.left) : b.left, r: hides ? Math.min(b.right, clip.right) : b.right, t: b.top, b: b.bottom }; });
+  const overlaps = [];
+  for (let i = 0; i < texts.length && overlaps.length < 5; i++) for (let j = i + 1; j < texts.length; j++) {
+    const a = texts[i], c = texts[j], x = Math.min(a.r, c.r) - Math.max(a.l, c.l), y = Math.min(a.b, c.b) - Math.max(a.t, c.t);
+    if (x <= 4 || y <= 4 || a.e.contains(c.e) || c.e.contains(a.e)) continue;
+    const least = Math.min((a.r - a.l) * (a.b - a.t), (c.r - c.l) * (c.b - c.t));
+    if (least > 0 && x * y > 0.3 * least) { overlaps.push([say(a.e), say(c.e)]); break; }
+  }
   const clipped = [...document.body.querySelectorAll('button,a,h1,h2,h3,label,th,td,p,span')].filter(visible).slice(0, 1500)
     .filter(e => { const s = getComputedStyle(e); return !e.children.length && /hidden|clip/.test(s.overflowX) && s.textOverflow !== 'ellipsis' && e.scrollWidth > e.clientWidth + 3 && !e.title; })
     .slice(0, 5).map(say);
-  return { overflow: over, wide, covered: covered.slice(0, 5), clipped,
+  return { overflow: over, wide, covered: covered.slice(0, 5), clipped, overlaps,
     broken_images: [...document.images].filter(i => i.complete && i.naturalWidth === 0 && i.currentSrc && visible(i)).map(i => i.currentSrc).slice(0, 20) };
 }"""
 
@@ -148,3 +183,44 @@ FIELD_INVALID = r"""e => { const seen = x => x && x.getClientRects().length && x
     const x = [...box.querySelectorAll('[class*=error i],[class*=invalid i],[role=alert]')].find(y => y !== e && seen(y));
     if (x) return x.innerText.trim(); }
   return null; }"""
+
+# Movement that goes on although the visitor asked for less of it. Small spinners are left out.
+MOTION = "() => {" + COMMON + r"""
+  const moves = /^(transform|translate|rotate|scale|left|right|top|bottom|margin.*|backgroundPosition.*|offsetDistance)$/;
+  const out = [];
+  for (const a of document.getAnimations()) {
+    const e = a.effect && a.effect.target, t = a.effect && a.effect.getComputedTiming();
+    if (!e || a.playState !== 'running' || !visible(e) || !(t.endTime === Infinity || t.endTime > 5000)) continue;
+    const r = e.getBoundingClientRect();
+    if (r.width < 48 && r.height < 48) continue;
+    if (a.effect.getKeyframes().some(k => Object.keys(k).some(p => moves.test(p)))) out.push((e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + ' ' + clean(e.innerText).slice(0, 40)).trim());
+  }
+  for (const v of document.querySelectorAll('video[autoplay]')) if (!v.paused && visible(v)) out.push('video' + (v.id ? '#' + v.id : ''));
+  return [...new Set(out)].slice(0, 10); }"""
+
+# What shows the focus. `sign` is set when no picture is needed: an outline, or the caret of a text field.
+# A control hidden on purpose, such as a styled checkbox, is represented by its label.
+FOCUS = r"""
+  const deepActive = () => { let e = document.activeElement; while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;
+    return e === document.body || e === document.documentElement ? null : e; };
+  const seen = e => { const s = getComputedStyle(e), r = e.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2 || s.visibility === 'hidden' || +s.opacity <= 0.05 || /inset\((50|100)%|rect\(0/.test(s.clipPath + s.clip)) return false;
+    return r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight; };
+  const nameOf = e => (e.getAttribute('aria-label') || e.innerText || e.value && e.type !== 'password' && e.type !== 'text' && e.value || e.title || e.name || e.id || '')
+    .toString().replace(/\s+/g, ' ').trim().slice(0, 80);
+  const sayFocus = e => (e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + ' ' + nameOf(e)).trim();
+  const TEXT = /^(text|search|email|url|tel|password|number|date|datetime-local|time|month|week)$/;
+  const focusInfo = e => { if (!e) return null;
+    const shownBy = seen(e) ? e : [e.labels && e.labels[0], e.closest('label'), e.parentElement].find(x => x && seen(x));
+    const s = getComputedStyle(e), solid = !/^rgba\(.*,\s*0\)$|^transparent$/.test(s.outlineColor);
+    const outline = s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0 && solid;
+    const caret = e.isContentEditable || e.tagName === 'TEXTAREA' || (e.tagName === 'INPUT' && TEXT.test(e.type));
+    const box = (shownBy || e).getBoundingClientRect();
+    return { say: sayFocus(e), frame: /^(IFRAME|FRAME)$/.test(e.tagName), visible: !!shownBy,
+      sign: shownBy === e && (outline ? 'outline' : caret ? 'caret' : null) || null,
+      box: { x: box.x, y: box.y, width: box.width, height: box.height }, view: [innerWidth, innerHeight] }; };
+"""
+FOCUS_NOW = "() => {" + FOCUS + " return focusInfo(deepActive()); }"
+# The focus is taken away for one picture and put back.
+FOCUS_AWAY = "() => {" + FOCUS + " window.__omniqa_focus = deepActive(); window.__omniqa_focus?.blur(); }"
+FOCUS_BACK = "() => { window.__omniqa_focus?.focus({ preventScroll: true }); delete window.__omniqa_focus; }"

@@ -12,10 +12,9 @@ from omniqa_contracts.enums import TERMINAL_RUN
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from ...core.config import get_settings
 from ...core.context import Ctx, require
 from ...core.errors import Forbidden, Invalid
-from ...core.events import run_channel
+from ...core.events import listener, run_channel
 from ...core.pagination import Page, paginate
 from ...core.tenancy import tenant_session
 from ...db import models as m
@@ -36,10 +35,27 @@ class BudgetIn(BaseModel):
     max_states: int | None = Field(None, ge=1, le=1000)
 
 
+class VisualConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    components: list[Annotated[str, Field(min_length=1, max_length=300)]] = Field(
+        [], max_length=20, description="CSS selectors, each compared on its own")
+    themes: list[Literal["light", "dark"]] = Field(["light"], min_length=1, max_length=2)
+    reduced_motion: bool = False
+
+
+class CompatibilityConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    browsers: list[Literal["firefox", "webkit"]] = Field(min_length=1, max_length=2)
+    scenario_ids: list[str] = Field([], max_length=200, description="Empty = the most important browser scenarios of the run")
+    max_scenarios: int = Field(20, ge=1, le=200)
+
+
 class RunConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     exploration_mode: Literal["guided", "autonomous", "targeted", "regression", "risk", "post_deploy"] = "autonomous"
-    focus_urls: list[str] = Field([], max_length=50)
+    focus_urls: list[str] = Field([], max_length=50, description="Needed for guided exploration")
+    focus_features: list[str] = Field([], max_length=50, description="Feature ids, for targeted exploration")
+    graphql_url: str | None = Field(None, max_length=2000, description="Default: the usual addresses and observed traffic")
     scenario_ids: list[str] = Field([], max_length=1000)
     suite_id: str | None = None
     categories: list[str] = []
@@ -47,6 +63,10 @@ class RunConfig(BaseModel):
     max_scenarios: int | None = Field(None, ge=1, le=2000)
     max_parallel: int | None = Field(None, ge=1, le=20)
     audits: list[Literal["accessibility", "visual", "security_headers", "performance", "layout"]] | None = None
+    checks: list[Literal["database", "load", "rules", "dependencies"]] | None = Field(
+        None, description="Checks to include. Default: the ones enabled for the project")
+    visual: VisualConfig = VisualConfig()
+    compatibility: CompatibilityConfig | None = Field(None, description="Repeat browser scenarios in other browsers")
     record_video: bool = False
     allow_destructive: bool | None = None
     allow_security_active: bool | None = None
@@ -267,7 +287,7 @@ def events(run_id: str, request: Request, ctx: Reader, after: Annotated[int, Que
 
 
 async def _stream(org_id: str, run_id: str, after: int) -> AsyncIterator[str]:
-    client = aioredis.Redis.from_url(get_settings().redis_url)
+    client = listener()
     pubsub = client.pubsub()
     loop = asyncio.get_running_loop()
     deadline = loop.time() + STREAM_SECONDS

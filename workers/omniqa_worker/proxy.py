@@ -12,11 +12,14 @@ import time
 from urllib.parse import urlsplit
 
 import structlog
+from omniqa_contracts import tracing
 from omniqa_contracts.protocol import NetworkPolicy
+from opentelemetry.trace import NoOpTracer, SpanKind
 
 log = structlog.get_logger()
 HEADER = "x-omniqa-proxy"
 _MAX_HEAD = 256 * 1024
+_MAX_SPANS = 300  # per job; a load test sends far more
 
 
 class Blocked(Exception):
@@ -54,6 +57,8 @@ class FilteringProxy:
         self._pins: dict[tuple[str, int], list[str]] = {}
         self._tokens = float(max(policy.requests_per_second, 1))
         self._refilled = time.monotonic()
+        self._transfers: set[asyncio.Task] = set()
+        self.trace_parent = None  # context of the job's span
         self._loop = asyncio.new_event_loop()
         self._ready = threading.Event()
         self._thread = threading.Thread(target=self._run, name="proxy", daemon=True)
@@ -84,6 +89,14 @@ class FilteringProxy:
                 t.cancel()
             self._loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
             self._loop.close()
+
+    def cut_connections(self) -> None:
+        """Ends every open transfer, for example a download above its limit. New requests still work."""
+        def cut() -> None:
+            for t in list(self._transfers):
+                t.cancel()
+
+        self._loop.call_soon_threadsafe(cut)
 
     # ---- policy
     def host_allowed(self, host: str, port: int) -> bool:
@@ -144,7 +157,8 @@ class FilteringProxy:
 
     # ---- traffic
     async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        upstream = None
+        upstream = span = None
+        self._transfers.add(task := asyncio.current_task())
         try:
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 60)
             request, *lines = head[:-4].split(b"\r\n")
@@ -155,14 +169,17 @@ class FilteringProxy:
             if not host or (not tunnel and parts.scheme != "http"):
                 return await self._refuse(writer, 400, "bad-request", "Unsupported proxy request")
             label = f"{host}:{port}"
+            span = self._span(method.upper(), host, port)
             try:
                 await self._throttle()
                 up_reader, upstream = await self._open(host, port)
             except Blocked as e:
                 self.blocked[label] = str(e)
+                tracing.annotate(span, omniqa_outcome="blocked")
                 return await self._refuse(writer, 403, "blocked", f"{label}: {e}")
             except (OSError, TimeoutError) as e:
                 self.unreachable[label] = type(e).__name__
+                tracing.annotate(span, omniqa_outcome="unreachable")
                 return await self._refuse(writer, 502, "unreachable", f"{label} is not reachable")
             if tunnel:
                 writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
@@ -181,9 +198,20 @@ class FilteringProxy:
         except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError, TimeoutError, ValueError):
             pass
         finally:
+            self._transfers.discard(task)
+            if span is not None:
+                span.end()
             for w in (writer, upstream):
                 if w is not None:
                     w.close()
+
+    def _span(self, method: str, host: str, port: int):
+        """Method and host only: a path or a query can hold personal data or a token."""
+        method = method if method.isalpha() and len(method) <= 10 else "OTHER"
+        tracer = tracing.tracer() if self.trace_parent is not None and self.count < _MAX_SPANS else NoOpTracer()
+        span = tracer.start_span(f"{method} {host}", context=self.trace_parent, kind=SpanKind.CLIENT)
+        tracing.annotate(span, http_request_method=method, server_address=host, server_port=port)
+        return span
 
     async def _relay(self, reader, upstream, up_reader, writer, rewrite: bool = False) -> None:
         async def pump(src, dst):

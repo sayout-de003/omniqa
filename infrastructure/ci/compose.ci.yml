@@ -1,0 +1,13 @@
+# Only for the deployment test. Cloud workers refuse private addresses, and that must stay true in the test. So the sample
+# app gets an address that counts as public: 192.88.99.0/24 was the 6to4 relay range, which RFC 7526 retired.
+services:
+  api:
+    environment: {OMNIQA_METRICS_BIND: "127.0.0.1:9464"}
+  web-worker:
+    networks: {workers: {}, egress: {}, tested: {}}
+  sample-app:
+    networks:
+      tested: {aliases: [shop.omniqa-smoke.test]}
+networks:
+  tested:
+    ipam: {config: [{subnet: 192.88.99.0/24}]}

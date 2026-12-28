@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 import httpx
 import jwt
+from omniqa_contracts import tracing
 
 from ..core.config import get_settings
 from ..core.errors import AppError, Conflict, Forbidden, Invalid, NotFound, RateLimited, Unavailable
@@ -36,7 +37,9 @@ def _request(method: str, path: str, token: str, *, scheme: str = "Bearer", **kw
         if attempt:
             time.sleep(attempt)
         try:
-            r = httpx.request(method, url, headers=headers, timeout=20, **kw)
+            with tracing.outgoing(method, httpx.URL(url).host) as span:
+                r = httpx.request(method, url, headers=headers, timeout=20, **kw)
+                tracing.finished(span, r.status_code)
         except httpx.TransportError as e:
             error = type(e).__name__
             continue

@@ -107,6 +107,24 @@ class GenerateResult(BaseModel):
     scenario_ids: list[str]
 
 
+class ImportBody(BaseModel):
+    document: dict[str, Any] = Field(description="The parsed JSON of a Postman collection (v2) or a HAR recording")
+    format: Literal["auto", "postman", "har"] = "auto"
+    role: str | None = Field(None, max_length=60, description="Test account for requests that need a signed-in user")
+    variables: dict[str, str] = Field({}, max_length=200, description="Values for Postman variables, such as baseUrl")
+
+
+class SkippedRequest(BaseModel):
+    name: str
+    reason: str
+
+
+class ImportResult(BaseModel):
+    scenario_ids: list[str]
+    unchanged: int = Field(description="Requests whose scenario exists already")
+    skipped: list[SkippedRequest]
+
+
 _APPROVAL = {"approve", "quarantine", "unquarantine"}
 
 
@@ -151,6 +169,17 @@ def generate(project_id: str, body: GenerateBody, ctx: Annotated[Ctx, Depends(re
     ids = service.generate_for_run(ctx.db, run.id)
     ctx.audit("scenario.generate", "project", project_id, run_id=run.id, count=len(ids))
     return GenerateResult(run_id=run.id, scenario_ids=ids)
+
+
+@router.post("/projects/{project_id}/scenarios/import", status_code=201)
+def import_collection(project_id: str, body: ImportBody, ctx: Annotated[Ctx, Depends(require("scenarios:write"))]) -> ImportResult:
+    """Sign-in headers, cookies and keys in the file are not stored."""
+    ctx.get(Project, project_id)
+    ids, found = service.import_collection(ctx.db, organization_id=ctx.org_id, project_id=project_id, document=body.document, form=body.format,
+                                           role=body.role, variables=body.variables)
+    ctx.audit("scenario.import", "project", project_id, count=len(ids), skipped=len(found.skipped))
+    return ImportResult(scenario_ids=ids, unchanged=len(found.specs) - len(ids),
+                        skipped=[SkippedRequest(name=n, reason=r) for n, r in found.skipped])
 
 
 @router.get("/projects/{project_id}/scenarios", response_model=ScenarioList)

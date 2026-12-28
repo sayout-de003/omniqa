@@ -15,7 +15,7 @@ from ...core.tenancy import system_session, tenant_session
 from ...db import models as m
 
 # Never exported: ciphertext and token hashes are of no use to the customer and only add risk.
-_SECRET_COLUMNS = {"secret", "token_hash", "token_hint"}
+_SECRET_COLUMNS = {"secret", "token_hash", "token_hint", "state_hash", "browser_hash", "wrapped_key"}
 _TERMINAL = ("completed", "partial", "failed", "cancelled")
 
 
@@ -56,11 +56,15 @@ def soft_delete(db: Session, org: m.Organization) -> None:
     """Access ends now. `purge_deleted` erases the data after the grace period."""
     t = m.now()
     org.deleted_at = t
-    for model in (m.ApiKey, m.WorkerAgent, m.Invitation):
+    for model in (m.ApiKey, m.WorkerAgent, m.Invitation, m.ScimToken):
         db.execute(update(model).where(model.organization_id == org.id, model.revoked_at.is_(None)).values(revoked_at=t))
     db.execute(update(m.Integration).where(m.Integration.organization_id == org.id).values(
         secret=None, state="revoked", state_detail="The organization was deleted."))
+    db.execute(update(m.SsoConnection).where(m.SsoConnection.organization_id == org.id).values(
+        secret=None, enabled=False))
+    db.execute(delete(m.VerifiedDomain).where(m.VerifiedDomain.organization_id == org.id))
     db.execute(delete(m.TestAccount).where(m.TestAccount.organization_id == org.id))
+    db.execute(delete(m.DatabaseConnection).where(m.DatabaseConnection.organization_id == org.id))
     db.execute(update(m.Schedule).where(m.Schedule.organization_id == org.id).values(enabled=False))
     db.execute(update(m.TestRun).where(m.TestRun.organization_id == org.id, m.TestRun.status.not_in(_TERMINAL))
                .values(cancel_requested=True))
@@ -76,7 +80,8 @@ def purge_deleted(grace_days: int = 30) -> int:
             keys = db.scalars(select(m.EvidenceAsset.storage_key).where(m.EvidenceAsset.organization_id == org_id)).all()
             for key in set(keys):  # objects first: if this fails, the rows still say what is left
                 get_storage().delete(key)
-            # memberships.role_id is ON DELETE RESTRICT and would stop the cascade.
+            # These role_id columns are ON DELETE RESTRICT and would stop the cascade.
+            db.execute(delete(m.SsoConnection).where(m.SsoConnection.organization_id == org_id))
             db.execute(delete(m.Membership).where(m.Membership.organization_id == org_id))
             db.execute(delete(m.Organization).where(m.Organization.id == org_id))
     return len(ids)

@@ -1,0 +1,45 @@
+# Copy to .github/workflows/omniqa.yml
+name: OmniQA
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: omniqa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    # GitHub gives no secrets to pull requests from forks, so the job would fail there.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      OMNIQA_API_KEY: ${{ secrets.OMNIQA_API_KEY }}
+      OMNIQA_API_URL: ${{ vars.OMNIQA_API_URL }}
+      OMNIQA_CLI_PACKAGE: ${{ vars.OMNIQA_CLI_PACKAGE }}
+      OMNIQA_PROJECT: ${{ vars.OMNIQA_PROJECT }}
+      OMNIQA_ENVIRONMENT: ${{ vars.OMNIQA_ENVIRONMENT }}
+      OMNIQA_REPOSITORY: ${{ vars.OMNIQA_REPOSITORY }}
+      OMNIQA_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      OMNIQA_BRANCH: ${{ github.head_ref || github.ref_name }}
+      OMNIQA_PULL_REQUEST: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "${OMNIQA_CLI_PACKAGE:?}" typer
+      - run: sh .omniqa/omniqa-ci.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: omniqa-report
+          path: omniqa-report
+          if-no-files-found: ignore

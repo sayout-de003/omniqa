@@ -20,9 +20,20 @@ _BY_CATEGORY = {
     T.ACCESSIBILITY: F.ACCESSIBILITY_DEFECT, T.VISUAL: F.VISUAL_DEFECT, T.PERFORMANCE: F.PERFORMANCE_DEGRADATION,
 }
 _BY_OBSERVATION = {
-    "axe_violation": F.ACCESSIBILITY_DEFECT, "visual_diff": F.VISUAL_DEFECT, "horizontal_overflow": F.VISUAL_DEFECT,
+    # The other keyboard and motion checks rest on conventions, so they stay possible defects.
+    "axe_violation": F.ACCESSIBILITY_DEFECT, "focus_trap": F.ACCESSIBILITY_DEFECT, "visual_diff": F.VISUAL_DEFECT, "horizontal_overflow": F.VISUAL_DEFECT,
     "broken_image": F.VISUAL_DEFECT, "overlap": F.VISUAL_DEFECT, "clipped_content": F.VISUAL_DEFECT,
     "slow_page": F.PERFORMANCE_DEGRADATION, "missing_header": F.CONFIGURATION_ISSUE,
+    "app_crash": F.POTENTIAL_BUG,  # until the scenario that repeats it has failed too
+    # checks. The database itself declares the first two rules, so breaking them is a fact.
+    "orphaned_rows": F.CONFIRMED_BUG, "constraint_violated": F.CONFIRMED_BUG,
+    # These compare the database with a convention or with models that were read from source.
+    "possible_orphaned_rows": F.POTENTIAL_BUG, "duplicate_rows": F.POTENTIAL_BUG, "unexpected_nulls": F.POTENTIAL_BUG,
+    "database_damaged": F.INFRASTRUCTURE_FAILURE, "invalid_index": F.CONFIGURATION_ISSUE,
+    "constraint_not_validated": F.CONFIGURATION_ISSUE, "schema_drift": F.CONFIGURATION_ISSUE,
+    "load_threshold": F.PERFORMANCE_DEGRADATION,
+    # A static match never confirms anything. A listed package version is vulnerable, whether or not it can be exploited.
+    "static_rule": F.POTENTIAL_BUG, "vulnerable_dependency": F.SECURITY_VULNERABILITY,
 }
 
 
@@ -58,6 +69,8 @@ def scenario_finding_key(scenario_key: str, r: ScenarioResult) -> str:
         return server_error_key(errors[0].get("method"), errors[0].get("route") or errors[0].get("url"))
     if lead.kind == "no_console_error" and r.console_errors:
         return f"js:{fingerprint(r.console_errors[0].splitlines()[0])}"
+    if lead.kind in ("submit_accepted", "record_found") and scenario_key.startswith("form."):
+        return f"{lead.kind}:{scenario_key.rsplit('.', 1)[0]}"  # every scenario of this form stops at the same point
     if scenario_key.startswith("obs."):
         return f"obs:{scenario_key[4:]}"
     return f"scenario:{scenario_key}"
@@ -96,7 +109,10 @@ def judge(category: str, failed: list[AssertionResult], *, reproduced: int, atte
     return Verdict(specific or (F.REGRESSION if passed_before else F.CONFIRMED_BUG), severity, C.HIGH, lead.evidence_level)
 
 
-def judge_observation(kind: str, severity: str, level: str) -> Verdict:
+def judge_observation(kind: str, severity: str, level: str, confidence: str | None = None) -> Verdict:
+    """`confidence` is the reporter's own and can only lower the result."""
+    if kind == "static_rule":
+        return Verdict(F.POTENTIAL_BUG, severity, C.LOW if confidence == C.LOW else C.MEDIUM, level)
     if level == E.AI_INTERPRETATION:
         return Verdict(F.UNVERIFIED, severity, C.LOW, level)
     known = _BY_OBSERVATION.get(kind)

@@ -15,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -90,6 +91,11 @@ class UserSession(Base, Stamped):
     revoked_at: Mapped[datetime | None]
     ip: Mapped[str] = mapped_column(String(64), default="")
     user_agent: Mapped[str] = mapped_column(String(300), default="")
+    method: Mapped[str] = mapped_column(String(10), default="password")  # password | sso
+    # An SSO session is worth nothing outside the organisation whose identity provider vouched for the person.
+    limited_to_org_id: Mapped[str | None] = ref("organizations", nullable=True, index=True)
+    mfa_at: Mapped[datetime | None]
+    step_up_at: Mapped[datetime | None]  # last time the person proved who they are
 
 
 class OneTimeToken(Base, Stamped):
@@ -102,6 +108,38 @@ class OneTimeToken(Base, Stamped):
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime]
     used_at: Mapped[datetime | None]
+
+
+class UserMfa(Base, Stamped):
+    """`secret` is the TOTP key, encrypted for the user id with purpose totp:<user id>."""
+
+    __tablename__ = "user_mfa"
+    id: Mapped[str] = pk("mfa")
+    user_id: Mapped[str] = ref("users", unique=True)
+    secret: Mapped[str | None] = mapped_column(Text)
+    totp_confirmed_at: Mapped[datetime | None]
+    last_step: Mapped[int | None] = mapped_column(BigInteger)  # a code works once
+    failed_attempts: Mapped[int] = mapped_column(default=0)
+    locked_until: Mapped[datetime | None]
+
+
+class RecoveryCode(Base, Stamped):
+    __tablename__ = "recovery_codes"
+    id: Mapped[str] = pk("rcv")
+    user_id: Mapped[str] = ref("users", index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    used_at: Mapped[datetime | None]
+
+
+class Passkey(Base, Stamped):
+    __tablename__ = "passkeys"
+    id: Mapped[str] = pk("pkey")
+    user_id: Mapped[str] = ref("users", index=True)
+    name: Mapped[str] = mapped_column(String(80), default="")
+    credential_id: Mapped[str] = mapped_column(Text, unique=True)  # base64url
+    public_key: Mapped[str] = mapped_column(Text)  # base64url COSE key
+    sign_count: Mapped[int] = mapped_column(BigInteger, default=0)
+    last_used_at: Mapped[datetime | None]
 
 
 # ---------------------------------------------------------------- organisation
@@ -218,7 +256,7 @@ class Repository(Base, TenantRow):
     id: Mapped[str] = pk("repo")
     project_id: Mapped[str] = ref("projects", index=True)
     integration_id: Mapped[str | None] = opt("integrations")
-    provider: Mapped[str] = mapped_column(String(20))  # github | git | local
+    provider: Mapped[str] = mapped_column(String(20))  # github | gitlab | bitbucket | git | local
     full_name: Mapped[str] = mapped_column(String(300))  # owner/name, clone URL or local path
     default_branch: Mapped[str] = mapped_column(String(200), default="main")
     agent_id: Mapped[str | None] = opt("worker_agents")
@@ -299,6 +337,7 @@ class Feature(Base, TenantRow):
     status: Mapped[str] = mapped_column(String(20), default="needs_validation")
     review: Mapped[str] = mapped_column(String(20), default="pending")  # pending | approved | excluded | merged
     merged_into_id: Mapped[str | None] = opt("discovered_features")
+    parent_id: Mapped[str | None] = opt("discovered_features")  # a capability belongs to an area
     roles: Mapped[list[str]] = mapped_column(default=list)
     risk: Mapped[str] = mapped_column(String(10), default="medium")
     last_observed_at: Mapped[datetime | None]
@@ -352,7 +391,7 @@ class Scenario(Base, TenantRow):
     risk: Mapped[str] = mapped_column(String(10))
     priority: Mapped[int]
     adapter: Mapped[str] = mapped_column(String(20))
-    origin: Mapped[str] = mapped_column(String(20), default="generated")  # generated | llm | manual
+    origin: Mapped[str] = mapped_column(String(20), default="generated")  # generated | llm | manual | imported
     state: Mapped[str] = mapped_column(String(20), default="draft")  # draft | approved | disabled | archived
     quarantined: Mapped[bool] = mapped_column(default=False)
     current_version: Mapped[int] = mapped_column(default=1)
@@ -400,7 +439,7 @@ class TestRun(Base, TenantRow):
     environment_id: Mapped[str] = ref("environments")
     repository_id: Mapped[str | None] = opt("repositories")
     kind: Mapped[str] = mapped_column(String(20), default="full")  # full discovery regression targeted verify
-    trigger: Mapped[str] = mapped_column(String(20), default="manual")  # manual api schedule commit pull_request
+    trigger: Mapped[str] = mapped_column(String(20), default="manual")  # manual api schedule commit pull_request deployment
     status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
     status_detail: Mapped[str] = mapped_column(Text, default="")
     config: Mapped[dict[str, Any]] = mapped_column(default=dict)
@@ -453,7 +492,7 @@ class ScenarioExecution(Base, TenantRow):
     scenario_id: Mapped[str] = ref("scenarios", index=True)
     scenario_version_id: Mapped[str] = ref("scenario_versions")
     job_id: Mapped[str | None] = opt("test_jobs")
-    purpose: Mapped[str] = mapped_column(String(20), default="test")  # test | reproduce | verify_fix
+    purpose: Mapped[str] = mapped_column(String(20), default="test")  # test | reproduce | verify_fix | compat:<browser> | recheck:<browser>
     attempt: Mapped[int] = mapped_column(default=1)
     status: Mapped[str] = mapped_column(String(20), default="queued")  # queued running + ExecutionResultStatus
     flaky: Mapped[bool] = mapped_column(default=False)
@@ -507,7 +546,7 @@ class VisualBaseline(Base, TenantRow):
     project_id: Mapped[str] = ref("projects")
     environment_id: Mapped[str] = ref("environments")
     url: Mapped[str] = mapped_column(Text)
-    viewport: Mapped[str] = mapped_column(String(20))
+    viewport: Mapped[str] = mapped_column(String(60))  # with the theme and the component, see AuditInput.baselines
     evidence_id: Mapped[str] = ref("evidence_assets")
     approved_by: Mapped[str | None] = opt("users")
 
@@ -561,13 +600,14 @@ class RepairProposal(Base, TenantRow):
     finding_id: Mapped[str] = ref("findings", index=True)
     repository_id: Mapped[str] = ref("repositories")
     base_commit: Mapped[str] = mapped_column(String(64))
-    # drafting | proposed | verifying | verified | verification_failed | approved | rejected | pr_open | merged
+    # drafting | proposed | verifying | verified | verification_failed | approved | rejected | pr_open | merged | closed
     status: Mapped[str] = mapped_column(String(24), default="drafting")
     strategy: Mapped[str] = mapped_column(Text, default="")
     patch: Mapped[str] = mapped_column(Text, default="")
     author: Mapped[str] = mapped_column(String(40), default="llm")  # llm | user id
     warnings: Mapped[list[Any]] = mapped_column(default=list)  # weakened assertions, skipped tests, ...
     confidence: Mapped[str] = mapped_column(String(10), default="low")
+    suggested_test: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # path, content, explanation, added
     decided_by: Mapped[str | None] = opt("users")
     branch: Mapped[str | None] = mapped_column(String(200))
     pull_request_url: Mapped[str | None] = mapped_column(Text)
@@ -623,6 +663,9 @@ class Subscription(Base, TenantRow):
     period_end: Mapped[datetime | None]
     spending_cap_inr: Mapped[int | None]
     limits_override: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    next_plan: Mapped[str | None] = mapped_column(String(20))  # takes effect at change_at
+    change_at: Mapped[datetime | None]
+    past_due_since: Mapped[datetime | None]
 
 
 class Invoice(Base, TenantRow):
@@ -632,11 +675,16 @@ class Invoice(Base, TenantRow):
     period_end: Mapped[datetime]
     amount_paise: Mapped[int] = mapped_column(BigInteger)
     lines: Mapped[list[Any]] = mapped_column(default=list)
-    status: Mapped[str] = mapped_column(String(20), default="draft")
+    status: Mapped[str] = mapped_column(String(20), default="draft")  # draft | open | paid | void
+    kind: Mapped[str] = mapped_column(String(20), default="monthly")  # monthly | upgrade
+    plan: Mapped[str | None] = mapped_column(String(20))  # upgrade: the plan that payment starts
+    due_at: Mapped[datetime | None]
+    paid_at: Mapped[datetime | None]
 
 
 class NotificationDelivery(Base, TenantRow):
     __tablename__ = "notification_deliveries"
+    __table_args__ = (UniqueConstraint("integration_id", "dedup_key"),)
     id: Mapped[str] = pk("ntf")
     integration_id: Mapped[str] = ref("integrations")
     event: Mapped[str] = mapped_column(String(60))
@@ -645,9 +693,334 @@ class NotificationDelivery(Base, TenantRow):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     last_error: Mapped[str] = mapped_column(Text, default="")
     delivered: Mapped[bool] = mapped_column(Boolean, default=False)
+    dedup_key: Mapped[str | None] = mapped_column(String(160))  # the same event is queued once per target
+
+
+# ---------------------------------------------------------------- owner: enterprise
+class VerifiedDomain(Base, TenantRow):
+    """An email domain the organisation proved to own. Only one organisation can hold a verified domain."""
+
+    __tablename__ = "verified_domains"
+    __table_args__ = (UniqueConstraint("organization_id", "domain"),
+                      Index("uq_verified_domains_owner", "domain", unique=True,
+                            postgresql_where=text("verified_at is not null")))
+    id: Mapped[str] = pk("dom")
+    domain: Mapped[str] = mapped_column(String(253))
+    challenge: Mapped[str] = mapped_column(String(80))  # value of the TXT record
+    verified_at: Mapped[datetime | None]
+
+
+class SsoConnection(Base, TenantRow):
+    """`secret` is the OIDC client secret, encrypted with purpose sso:<id>. The issuer never changes: subjects are
+    only unique within one issuer."""
+
+    __tablename__ = "sso_connections"
+    id: Mapped[str] = pk("sso")
+    name: Mapped[str] = mapped_column(String(80))
+    protocol: Mapped[str] = mapped_column(String(10))  # oidc | saml
+    issuer: Mapped[str] = mapped_column(Text)
+    config: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    secret: Mapped[str | None] = mapped_column(Text)
+    default_role_id: Mapped[str] = ref("roles", ondelete="RESTRICT")
+    jit: Mapped[bool] = mapped_column(default=True)
+    enabled: Mapped[bool] = mapped_column(default=False)
+    tested_at: Mapped[datetime | None]
+    last_error: Mapped[str] = mapped_column(Text, default="")
+
+
+class SsoIdentity(Base, TenantRow):
+    __tablename__ = "sso_identities"
+    __table_args__ = (UniqueConstraint("connection_id", "subject"), UniqueConstraint("connection_id", "user_id"))
+    id: Mapped[str] = pk("ssoid")
+    connection_id: Mapped[str] = ref("sso_connections")
+    user_id: Mapped[str] = ref("users", index=True)
+    subject: Mapped[str] = mapped_column(String(500))
+    last_login_at: Mapped[datetime | None]
+
+
+class SsoFlow(Base, TenantRow):
+    """One sign-in attempt, from the redirect to the identity provider until the session starts. Single use."""
+
+    __tablename__ = "sso_flows"
+    id: Mapped[str] = pk("ssof")
+    connection_id: Mapped[str] = ref("sso_connections")
+    state_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    browser_hash: Mapped[str] = mapped_column(String(64))  # of the cookie in the browser that started it
+    secret: Mapped[str] = mapped_column(Text)  # OIDC nonce and PKCE verifier, encrypted with purpose ssoflow:<id>
+    request_id: Mapped[str] = mapped_column(String(80), default="")  # SAML AuthnRequest id
+    is_test: Mapped[bool] = mapped_column(default=False)
+    redirect_to: Mapped[str] = mapped_column(String(500), default="/")
+    started_by: Mapped[str | None] = opt("users")
+    expires_at: Mapped[datetime]
+    answered_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]
+    claims: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # SAML: the checked answer, until the browser is back
+
+
+class ScimToken(Base, TenantRow):
+    __tablename__ = "scim_tokens"
+    id: Mapped[str] = pk("scim")
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    token_hint: Mapped[str] = mapped_column(String(12))
+    created_by: Mapped[str | None] = opt("users")
+    last_used_at: Mapped[datetime | None]
+    revoked_at: Mapped[datetime | None]
+
+
+class ScimUser(Base, TenantRow):
+    """What the identity provider says about a person. The account itself belongs to the person, not to the provider."""
+
+    __tablename__ = "scim_users"
+    __table_args__ = (UniqueConstraint("organization_id", "user_name"), UniqueConstraint("organization_id", "user_id"))
+    id: Mapped[str] = pk("scu")
+    user_id: Mapped[str] = ref("users", index=True)
+    user_name: Mapped[str] = mapped_column(String(254))
+    external_id: Mapped[str | None] = mapped_column(String(300), index=True)
+    display_name: Mapped[str] = mapped_column(String(200), default="")
+    active: Mapped[bool] = mapped_column(default=True)
+
+
+class ScimGroup(Base, TenantRow):
+    __tablename__ = "scim_groups"
+    __table_args__ = (UniqueConstraint("organization_id", "display_name"),)
+    id: Mapped[str] = pk("scg")
+    display_name: Mapped[str] = mapped_column(String(200))
+    external_id: Mapped[str | None] = mapped_column(String(300))
+    role_id: Mapped[str | None] = opt("roles")  # chosen by a person in OmniQA, never through SCIM
+
+
+class ScimGroupMember(Base, TenantRow):
+    __tablename__ = "scim_group_members"
+    __table_args__ = (UniqueConstraint("group_id", "scim_user_id"),)
+    id: Mapped[str] = pk("scgm")
+    group_id: Mapped[str] = ref("scim_groups")
+    scim_user_id: Mapped[str] = ref("scim_users", index=True)
+
+
+class OrganizationKey(Base, TenantRow):
+    """A data key wrapped by the customer's own KMS key. Retired rows stay until nothing is encrypted with them."""
+
+    __tablename__ = "organization_keys"
+    id: Mapped[str] = pk("okey")
+    provider: Mapped[str] = mapped_column(String(20), default="aws_kms")
+    key_ref: Mapped[str] = mapped_column(Text)  # KMS key ARN
+    wrapped_key: Mapped[str] = mapped_column(Text)
+    active: Mapped[bool] = mapped_column(default=True)
+
+
+class Payment(Base, TenantRow):
+    """One hosted checkout. OmniQA never sees card data."""
+
+    __tablename__ = "payments"
+    id: Mapped[str] = pk("pay")
+    invoice_id: Mapped[str] = ref("invoices", index=True)
+    provider: Mapped[str] = mapped_column(String(20))
+    external_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    amount_paise: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(20), default="creating")  # creating | open | paid | failed | expired
+    detail: Mapped[str] = mapped_column(Text, default="")
+    checkout_url: Mapped[str] = mapped_column(Text, default="")
+    expires_at: Mapped[datetime | None]
+    paid_at: Mapped[datetime | None]
+
+
+# ---------------------------------------------------------------- mobile
+class MobileBuild(Base, TenantRow):
+    """An uploaded APK or zipped .app. The evidence it points to is kept for as long as this row exists."""
+
+    __tablename__ = "mobile_builds"
+    __table_args__ = (UniqueConstraint("application_id", "sha256"),)
+    id: Mapped[str] = pk("build")
+    project_id: Mapped[str] = ref("projects", index=True)
+    application_id: Mapped[str] = ref("applications")
+    evidence_id: Mapped[str] = ref("evidence_assets")
+    platform: Mapped[str] = mapped_column(String(10))  # android | ios
+    app_id: Mapped[str] = mapped_column(String(200))  # package or bundle id
+    version_name: Mapped[str] = mapped_column(String(200), default="")
+    version_code: Mapped[str] = mapped_column(String(200), default="")
+    min_os: Mapped[str] = mapped_column(String(200), default="")
+    permissions: Mapped[list[str]] = mapped_column(default=list)
+    file_name: Mapped[str] = mapped_column(String(200), default="")
+    size: Mapped[int] = mapped_column(BigInteger)
+    sha256: Mapped[str] = mapped_column(String(64))
+    uploaded_by: Mapped[str] = mapped_column(String(40), default="")
+
+
+class MobileSettings(Base, TenantRow):
+    """What an Android or iOS environment tests. Without a row: the newest build on the agent's default device."""
+
+    __tablename__ = "mobile_settings"
+    __table_args__ = (UniqueConstraint("environment_id"),)
+    id: Mapped[str] = pk("mob")
+    environment_id: Mapped[str] = ref("environments")
+    build_id: Mapped[str | None] = opt("mobile_builds")  # null = the newest one
+    installed_app_id: Mapped[str | None] = mapped_column(String(200))  # set = on the device already, no build
+    device: Mapped[str | None] = mapped_column(String(200))
+
+
+# ---------------------------------------------------------------- checks
+class CheckSettings(Base, TenantRow):
+    __tablename__ = "check_settings"
+    id: Mapped[str] = pk("chk")
+    project_id: Mapped[str] = ref("projects", unique=True)
+    enabled: Mapped[list[str]] = mapped_column(default=list)  # database | load | rules | dependencies
+    share_dependencies: Mapped[bool] = mapped_column(default=False)  # package names may go to api.osv.dev
+    load: Mapped[dict[str, Any]] = mapped_column(default=dict)  # checks.schemas.LoadSettings
+
+
+class DatabaseConnection(Base, TenantRow):
+    """`secret` is the connection string, encrypted with purpose database:<id>. The API never returns it."""
+
+    __tablename__ = "database_connections"
+    id: Mapped[str] = pk("dbc")
+    environment_id: Mapped[str] = ref("environments", unique=True)
+    engine: Mapped[str] = mapped_column(String(20))
+    secret: Mapped[str] = mapped_column(Text)
+    tables: Mapped[list[str]] = mapped_column(default=list)
+    row_limit: Mapped[int] = mapped_column(default=100_000)
+
+
+class LoadApproval(Base, TenantRow):
+    """A person's standing permission to send load to one address. Without a row there are no load tests."""
+
+    __tablename__ = "load_approvals"
+    id: Mapped[str] = pk("load")
+    environment_id: Mapped[str] = ref("environments", unique=True)
+    base_url: Mapped[str] = mapped_column(Text)
+    max_users: Mapped[int]
+    max_requests_per_second: Mapped[float]
+    max_seconds: Mapped[int]
+    approved_by: Mapped[str | None] = opt("users")
+
+
+# ---------------------------------------------------------------- connections
+class WebhookEndpoint(Base, TenantRow):
+    """An address that another service calls: /api/v1/hooks/<id>. `secret` is encrypted with purpose webhook:<id>."""
+
+    __tablename__ = "webhook_endpoints"
+    id: Mapped[str] = pk("hook")
+    kind: Mapped[str] = mapped_column(String(20))  # gitlab | bitbucket | deploy | jira | linear
+    name: Mapped[str] = mapped_column(String(120), default="")
+    project_id: Mapped[str | None] = ref("projects", nullable=True, index=True)
+    repository_id: Mapped[str | None] = ref("repositories", nullable=True, index=True)
+    environment_id: Mapped[str | None] = ref("environments", nullable=True)
+    integration_id: Mapped[str | None] = ref("integrations", nullable=True, index=True)
+    external_id: Mapped[str | None] = mapped_column(String(120))  # the webhook's id at the other service
+    detail: Mapped[str] = mapped_column(Text, default="")  # why it could not be registered there
+    secret: Mapped[str] = mapped_column(Text)
+    last_received_at: Mapped[datetime | None]
+
+
+class IssueLink(Base, TenantRow):
+    """A finding's issue in Jira or Linear."""
+
+    __tablename__ = "issue_links"
+    __table_args__ = (UniqueConstraint("finding_id", "integration_id"),)
+    id: Mapped[str] = pk("link")
+    finding_id: Mapped[str] = ref("findings")
+    integration_id: Mapped[str] = ref("integrations", index=True)
+    external_id: Mapped[str] = mapped_column(String(80), index=True)
+    key: Mapped[str] = mapped_column(String(80))
+    url: Mapped[str] = mapped_column(Text)
+    remote_status: Mapped[str] = mapped_column(String(120), default="")
+    remote_state: Mapped[str] = mapped_column(String(20), default="open")  # open | done | declined
+    finding_status: Mapped[str] = mapped_column(String(20))  # as it was when both sides were last compared
+    check_remote: Mapped[bool] = mapped_column(default=False)  # a webhook said that it changed
+    sync_attempts: Mapped[int] = mapped_column(default=0)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    synced_at: Mapped[datetime | None]
+
+
+# ---------------------------------------------------------------- code-repair
+class StartConfiguration(Base, TenantRow):
+    """How a person says the repository's application is started inside the repair sandbox. Holds no secret."""
+
+    __tablename__ = "start_configurations"
+    id: Mapped[str] = pk("start")
+    repository_id: Mapped[str] = ref("repositories", unique=True)
+    start_command: Mapped[list[str]]
+    setup_commands: Mapped[list[Any]] = mapped_column(default=list)  # list of argument lists
+    test_command: Mapped[list[str]] = mapped_column(default=list)  # empty = detected
+    port: Mapped[int]
+    ready_path: Mapped[str] = mapped_column(Text, default="/")
+    environment: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    accounts_environment_id: Mapped[str | None] = opt("environments")  # whose test accounts the replay signs in with
+    set_by: Mapped[str | None] = opt("users")
+
+
+class TestDataset(Base, TenantRow):
+    __test__ = False
+    __tablename__ = "test_datasets"
+    __table_args__ = (UniqueConstraint("project_id", "name"),)
+    id: Mapped[str] = pk("data")
+    project_id: Mapped[str] = ref("projects")
+    kind: Mapped[str] = mapped_column(String(20))  # dataset | template | persona | setup | teardown
+    name: Mapped[str] = mapped_column(String(60))  # used in {{data.NAME.FIELD}}
+    description: Mapped[str] = mapped_column(Text, default="")
+    role: Mapped[str | None] = mapped_column(String(60))  # personas only
+    current_version: Mapped[int] = mapped_column(default=1)
+
+
+class TestDatasetVersion(Base, TenantRow):
+    """Immutable. The same version always gives the same values."""
+
+    __test__ = False
+    __tablename__ = "test_dataset_versions"
+    __table_args__ = (UniqueConstraint("dataset_id", "version"),)
+    id: Mapped[str] = pk("datav")
+    dataset_id: Mapped[str] = ref("test_datasets")
+    version: Mapped[int]
+    content: Mapped[dict[str, Any]]
+    seed: Mapped[int]
+    author: Mapped[str] = mapped_column(String(40))
+
+
+class ResetHook(Base, TenantRow):
+    """The customer's own endpoint that puts an environment back into a known state. A change removes the approval."""
+
+    __tablename__ = "reset_hooks"
+    id: Mapped[str] = pk("reset")
+    environment_id: Mapped[str] = ref("environments", unique=True)
+    url: Mapped[str] = mapped_column(Text)
+    method: Mapped[str] = mapped_column(String(10), default="POST")
+    body: Mapped[Any | None] = mapped_column(JSONB)
+    auth_role: Mapped[str | None] = mapped_column(String(60))
+    approved_by: Mapped[str | None] = opt("users")
+    approved_at: Mapped[datetime | None]
+    last_job_id: Mapped[str | None] = opt("test_jobs")
+
+
+class MaintenanceSuggestion(Base, TenantRow):
+    """A new locator for a step that no longer finds its element. Nothing changes until a person approves it."""
+
+    __tablename__ = "maintenance_suggestions"
+    __table_args__ = (UniqueConstraint("scenario_id", "scenario_version", "step_index"),)
+    id: Mapped[str] = pk("maint")
+    project_id: Mapped[str] = ref("projects", index=True)
+    scenario_id: Mapped[str] = ref("scenarios")
+    scenario_version: Mapped[int]
+    step_index: Mapped[int]
+    run_id: Mapped[str | None] = opt("test_runs")
+    blocked_runs: Mapped[int]
+    page_route: Mapped[str] = mapped_column(Text, default="")
+    old_target: Mapped[dict[str, Any]]
+    new_target: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # null = no single good candidate
+    score: Mapped[float] = mapped_column(Float, default=0)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending | approved | rejected | outdated
+    decided_by: Mapped[str | None] = opt("users")
+
+
+class OwnershipRules(Base, TenantRow):
+    """Text in the style of a CODEOWNERS file. The last rule that matches decides."""
+
+    __tablename__ = "ownership_rules"
+    id: Mapped[str] = pk("own")
+    project_id: Mapped[str] = ref("projects", unique=True)
+    text: Mapped[str] = mapped_column(Text, default="")
 
 
 TENANT_TABLES = sorted(
     m.local_table.name for m in Base.registry.mappers if issubclass(m.class_, TenantRow)
 )
-APPEND_ONLY_TABLES = ["audit_events", "execution_events", "scenario_versions", "usage_events"]
+APPEND_ONLY_TABLES = ["audit_events", "execution_events", "scenario_versions", "test_dataset_versions", "usage_events"]

@@ -39,7 +39,7 @@ wrong there; then fix it and say so.
     check_run_allowed(db, *, organization_id, project_id) -> None        # raises LimitExceeded
     remaining_budget(db, *, organization_id, project_id) -> dict[str, float | None]   # by meter, None = no limit
     # meters: browser_seconds desktop_seconds api_requests analysis_seconds sandbox_seconds llm_input_tokens
-    #         llm_output_tokens evidence_bytes video_seconds
+    #         llm_output_tokens evidence_bytes video_seconds load_requests
     # notifications/service.py (identity)
     notify(db, *, organization_id, event: str, title: str, body: str, url: str, data: dict) -> None   # queues deliveries
     deliver_pending(db, limit=50) -> int                                  # called by a Temporal schedule

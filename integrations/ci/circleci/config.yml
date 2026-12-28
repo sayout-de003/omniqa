@@ -1,0 +1,29 @@
+# Merge into .circleci/config.yml. Put the OMNIQA_ variables in a context named "omniqa".
+# Leave "Pass secrets to builds from forked pull requests" off in the project's settings.
+version: 2.1
+jobs:
+  omniqa:
+    docker:
+      - image: cimg/python:3.12
+    steps:
+      - checkout
+      - run:
+          name: Install the OmniQA CLI
+          command: pip install "${OMNIQA_CLI_PACKAGE:?}" typer
+      - run:
+          name: OmniQA
+          no_output_timeout: 70m
+          command: |
+            export OMNIQA_COMMIT="$CIRCLE_SHA1"
+            export OMNIQA_BRANCH="${CIRCLE_BRANCH:-}"
+            export OMNIQA_PULL_REQUEST="${CIRCLE_PULL_REQUEST##*/}"
+            sh .omniqa/omniqa-ci.sh
+      - store_test_results:
+          path: omniqa-report
+      - store_artifacts:
+          path: omniqa-report
+workflows:
+  quality:
+    jobs:
+      - omniqa:
+          context: omniqa

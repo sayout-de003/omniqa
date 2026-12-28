@@ -140,8 +140,24 @@ class QARunWorkflow:
                 open_jobs -= ended.keys()
                 extras -= ended.keys()
 
+    async def _other_browsers(self, stage: str, parallel: int) -> None:
+        todo = await self._do("compatibility_scenarios", stage)
+        self.problems += todo["problems"]
+        for purpose, versions in todo["batches"]:
+            await self._execute(versions, purpose, parallel)
+
+    async def _checks(self, job_ids: list[str]) -> None:
+        if job_ids:
+            await self._wait(job_ids)
+            self.problems += await self._do("ingest_audits", job_ids)
+
     async def _pipeline(self, plan: dict[str, Any]) -> None:
         kind = plan["kind"]
+        if kind == "checks":
+            await self._enter("running")
+            await self._checks(await self._do("enqueue_audits"))
+            await self._checks(await self._do("enqueue_load_test"))
+            return
         if plan["repository"]:
             await self._bundle_phase("analyzing", "Repository analysis")
         if kind in ("full", "discovery"):
@@ -157,10 +173,16 @@ class QARunWorkflow:
         await self._execute(versions, "test", plan["parallel"], audits)
         if audits:
             self.problems += await self._do("ingest_audits", audits)
+        if plan.get("compatibility"):
+            await self._other_browsers("first", plan["parallel"])
 
         await self._enter("investigating")
         again = await self._do("reproduction_targets")
         await self._execute(again, "reproduce", plan["parallel"])
+        if plan.get("compatibility"):
+            await self._other_browsers("again", plan["parallel"])
+        if kind in ("full", "regression"):  # last, because its traffic would disturb the other tests
+            await self._checks(await self._do("enqueue_load_test"))
         await self._gate()
         await self._do("investigate", limit=timedelta(minutes=20))
 
@@ -221,13 +243,14 @@ async def _each(*names: str, limit: timedelta = timedelta(minutes=5)) -> dict[st
 class MaintenanceWorkflow:
     @workflow.run
     async def run(self) -> dict[str, Any]:
-        return await _each("start_waiting_runs", "reap_orphan_jobs", "deliver_notifications", "purge_evidence")
+        return await _each("start_waiting_runs", "revive_lost_runs", "reap_orphan_jobs", "sync_issues", "deliver_notifications", "purge_evidence")
 
 
 @workflow.defn(name="DailyMaintenanceWorkflow")
 class DailyMaintenanceWorkflow:
-    """Both tasks are idempotent, so running them daily also catches up after an outage."""
+    """Every task is idempotent, so running them daily also catches up after an outage."""
 
     @workflow.run
     async def run(self) -> dict[str, Any]:
-        return await _each("purge_deleted_organizations", "generate_invoices", limit=timedelta(hours=1))
+        return await _each("purge_deleted_organizations", "generate_invoices", "check_payments", "send_weekly_summaries", "send_reminders",
+                           "purge_notifications", limit=timedelta(hours=1))

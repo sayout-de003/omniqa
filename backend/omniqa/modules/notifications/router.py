@@ -23,10 +23,10 @@ Event = Annotated[str, Field(pattern=r"^(\*|[a-z_]+\.(\*|[a-z_]+))$", max_length
 
 
 class TargetIn(BaseModel):
-    kind: Literal["slack", "webhook", "email"]
+    kind: Literal["slack", "teams", "webhook", "email"]
     name: str = Field(min_length=1, max_length=120)
     events: list[Event] = Field(min_length=1, max_length=50)
-    url: str | None = Field(None, max_length=2000, repr=False, description="slack and webhook. Write-only")
+    url: str | None = Field(None, max_length=2000, repr=False, description="slack, teams and webhook. Write-only")
     recipients: list[EmailStr] = Field([], max_length=50, description="email. Members of the organization only")
 
 
@@ -102,6 +102,11 @@ def create_target(body: TargetIn, ctx: Annotated[Ctx, Depends(require("integrati
         host = urlsplit(url).hostname
         if body.kind == "slack" and host not in ("hooks.slack.com", "hooks.slack-gov.com"):
             raise Invalid("Use the incoming webhook URL from Slack. It starts with https://hooks.slack.com/.")
+        if body.kind == "teams":
+            if host.endswith("webhook.office.com"):
+                raise Invalid("Microsoft has retired this kind of Teams webhook. Create one with Workflows in Teams instead.")
+            if not host.endswith((".logic.azure.com", ".api.powerplatform.com")):
+                raise Invalid("Use the webhook URL from Workflows in Teams. Its host ends in logic.azure.com or api.powerplatform.com.")
         secret = {"url": url}
         if body.kind == "webhook":
             signing_secret = secret["signing_secret"] = "whsec_" + secrets.token_urlsafe(32)

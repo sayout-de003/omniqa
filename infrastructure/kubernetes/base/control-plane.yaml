@@ -8,12 +8,15 @@ spec:
     metadata: {labels: {app: api, omniqa/data-access: "true"}}
     spec:
       automountServiceAccountToken: false
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: 40
       securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: api
           image: omniqa/control-plane
-          ports: [{containerPort: 8400}]
+          ports: [{name: http, containerPort: 8400}, {name: metrics, containerPort: 9464}]
+          # Endpoints take a moment to forget this pod; new requests must not arrive at a closed port.
+          lifecycle: {preStop: {exec: {command: [sleep, "5"]}}}
+          startupProbe: {httpGet: {path: /healthz, port: 8400}, periodSeconds: 2, failureThreshold: 60}
           envFrom: [{configMapRef: {name: omniqa-config}}, {secretRef: {name: omniqa-control}}]
           readinessProbe: {httpGet: {path: /readyz, port: 8400}, periodSeconds: 5}
           livenessProbe: {httpGet: {path: /healthz, port: 8400}, periodSeconds: 15, failureThreshold: 4}
@@ -47,6 +50,9 @@ spec:
         - name: control-worker
           image: omniqa/control-plane
           command: [python, -m, omniqa.workflows.worker]
+          ports: [{name: metrics, containerPort: 9464}]
+          startupProbe: {tcpSocket: {port: 9464}, periodSeconds: 5, failureThreshold: 24}
+          livenessProbe: {tcpSocket: {port: 9464}, periodSeconds: 30, failureThreshold: 4}
           envFrom: [{configMapRef: {name: omniqa-config}}, {secretRef: {name: omniqa-control}}]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {memory: 1Gi}}
@@ -54,3 +60,13 @@ spec:
             - {name: tmp, mountPath: /tmp}
       volumes:
         - {name: tmp, emptyDir: {}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: api, namespace: omniqa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: api}}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: control-worker, namespace: omniqa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: control-worker}}}

@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from .enums import Confidence, EvidenceLevel, Severity
+from .protocol import ApiAuth
 from .scenario import Target
 
 
@@ -109,6 +110,10 @@ class DiscoveryBundle(BaseModel):
     # Raw OpenAPI document if one was found or supplied.
     openapi: dict[str, Any] | None = None
     openapi_url: str | None = None
+    # The `__schema` object of a GraphQL introspection, if an endpoint answered one.
+    graphql: dict[str, Any] | None = None
+    graphql_url: str | None = None
+    api_auth: ApiAuth | None = Field(None, description="API sign-in that the application's own pages were seen to use")
 
 
 # ---- repository analysis ----
@@ -168,6 +173,7 @@ class StaticIssue(BaseModel):
     category: str = "security"
     ref: SourceRef
     detail: str = ""
+    source: SourceRef | None = Field(None, description="Data flow only: where the input enters. `ref` is where it is used")
 
 
 class AnalysisBundle(BaseModel):

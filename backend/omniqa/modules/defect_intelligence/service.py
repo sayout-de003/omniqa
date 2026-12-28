@@ -13,7 +13,7 @@ from omniqa_contracts.enums import (
     VerificationStatus,
 )
 from omniqa_contracts.protocol import ScenarioResult
-from omniqa_contracts.scenario import ScenarioSpec
+from omniqa_contracts.scenario import Navigate, ScenarioSpec
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -31,7 +31,7 @@ from ...db.models import (
     TestRun,
 )
 from . import classify
-from .correlate import Correlation, SourceIndex, correlate
+from .correlate import Correlation, SourceIndex, correlate, reported
 
 R = ExecutionResultStatus
 CLOSED = ("fixed", "verified_fixed")
@@ -152,10 +152,11 @@ def process_observations(db: Session, run_id: str, observations: list[Observatio
                    "body": o.data.get("body") or o.data.get("body_excerpt")}] if o.kind == "server_error" else []
         c = correlate(index, failed_requests=failed, console_errors=[o.detail, str(o.data.get("stack") or "")] if o.kind == "js_exception" else [])
         f, fresh = _upsert(
-            db, run, observation_key(o), classify.judge_observation(o.kind, o.severity, o.evidence_level),
+            db, run, observation_key(o), classify.judge_observation(o.kind, o.severity, o.evidence_level, o.data.get("confidence")),
             title=o.title, description=o.detail, page_url=o.page_url, expected=str(o.data.get("expected") or ""),
             actual=str(o.data.get("actual") or o.detail), reproduction=o.reproduction, feature_id=_feature_for(db, run.project_id, o.page_url),
-            source_refs=[x.dump() for x in c.locations], root_cause=c.root_cause())
+            source_refs=[x.dump() for x in c.locations] + reported(o.data), root_cause=c.root_cause(),
+            **({"remediation": str(o.data["fix"])[:2000]} if o.data.get("fix") else {}))
         _attach(db, f, o.evidence_ids)
         if fresh:
             _alert(db, f)
@@ -233,6 +234,13 @@ def investigate(db: Session, run_id: str) -> list[str]:
             _alert(db, f)
         if run.config.get("use_llm", True) and f.classification != FindingClassification.FLAKY_TEST:
             hypothesize(db, f, run_id=run.id, index=index)
+    if run.config.get("compatibility"):
+        from . import compatibility
+
+        for fid, fresh in compatibility.investigate(db, run, index or source_index(db, run.project_id)).items():
+            findings.setdefault(fid, fresh)
+            if fresh:
+                _alert(db, db.get(Finding, fid))
     _record_passes(db, run)
     db.flush()
     return list(findings)
@@ -241,6 +249,8 @@ def investigate(db: Session, run_id: str) -> list[str]:
 def _correlate_scenario(index: SourceIndex | None, r: ScenarioResult, spec: ScenarioSpec) -> Correlation:
     lead = classify.lead_assertion(classify.failed_assertions(r))
     page = next((s.url for s in r.steps if s.index == lead.step_index and s.url), None)
+    if spec.category in ("authorization", "session"):  # the page that was asked for, wherever the browser ended up
+        page = next((s.do.url for s in reversed(spec.steps[:lead.step_index + 1]) if isinstance(s.do, Navigate)), page)
     errors = classify.server_errors(r)
     return correlate(index, failed_requests=errors, console_errors=r.console_errors if lead.assertion.kind == "no_console_error" or errors else [],
                      requests=r.requests, access_failure=spec.category in ("authorization", "session"), page_route=urlsplit(page).path if page else None)
@@ -284,11 +294,16 @@ def _record_passes(db: Session, run: TestRun) -> None:
     if not passed:
         return
     for f in db.scalars(select(Finding).where(Finding.project_id == run.project_id, Finding.environment_id == run.environment_id,
-                                              Finding.scenario_id.in_([s for s, _ in passed]), Finding.status.in_(["open", "triaged", "fixed"]))):
-        # A pass alone can be luck. It proves a fix when someone reported one or when a different build was tested.
-        other_build = any(new and old and new != old for new, old in ((run.commit_sha, f.commit_sha), (run.application_version, f.application_version)))
-        if f.last_run_id != run.id and f.classification != FindingClassification.FLAKY_TEST and (f.status == "fixed" or other_build or run.kind == "verify"):
-            f.status, f.last_run_id = "verified_fixed", run.id
+                                              Finding.scenario_id.in_([s for s, _ in passed]), Finding.status.in_(["open", "triaged", "fixed"]),
+                                              Finding.key.not_like("compat:%"))):  # a pass here says nothing about another browser
+        close_if_fixed(run, f)
+
+
+def close_if_fixed(run: TestRun, f: Finding) -> None:
+    """A pass alone can be luck. It proves a fix when someone reported one or when a different build was tested."""
+    other_build = any(new and old and new != old for new, old in ((run.commit_sha, f.commit_sha), (run.application_version, f.application_version)))
+    if f.last_run_id != run.id and f.classification != FindingClassification.FLAKY_TEST and (f.status == "fixed" or other_build or run.kind == "verify"):
+        f.status, f.last_run_id = "verified_fixed", run.id
 
 
 # ---------------------------------------------------------------- optional model hypothesis

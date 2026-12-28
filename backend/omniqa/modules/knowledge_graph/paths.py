@@ -69,10 +69,10 @@ def area(path: str) -> tuple[str, str]:
             break
     if not words:
         return "home", "Home"
-    return "area." + "/".join(_singular(w) for w in words), " ".join(w.replace("-", " ").replace("_", " ") for w in words).capitalize()
+    return "area." + "/".join(singular(w) for w in words), " ".join(w.replace("-", " ").replace("_", " ") for w in words).capitalize()
 
 
-def _singular(w: str) -> str:
+def singular(w: str) -> str:
     if w.endswith("ies") and len(w) > 4:
         return w[:-3] + "y"
     return w[:-1] if w.endswith("s") and not w.endswith(("ss", "us", "is")) and len(w) > 3 else w

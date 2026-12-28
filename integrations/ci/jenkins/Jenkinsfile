@@ -1,0 +1,35 @@
+// Needs the Docker Pipeline, Credentials Binding and JUnit plugins, and a "Secret text" credential named omniqa-api-key.
+// Set OMNIQA_API_URL, OMNIQA_CLI_PACKAGE, OMNIQA_PROJECT, OMNIQA_ENVIRONMENT and, if you want results on the commit,
+// OMNIQA_REPOSITORY as environment variables of the folder or of Jenkins.
+pipeline {
+  agent { docker { image 'python:3.12-slim' } }
+  options { timeout(time: 75, unit: 'MINUTES') }
+  stages {
+    stage('OmniQA') {
+      // A pull request from a fork must not see the API key.
+      when { not { expression { env.CHANGE_FORK } } }
+      environment { OMNIQA_API_KEY = credentials('omniqa-api-key') }
+      steps {
+        // Single quotes: the shell reads the variables, so a branch name cannot add commands.
+        sh '''
+          export HOME="$WORKSPACE"
+          # For a pull request Jenkins may have built a merge commit that exists only here.
+          export OMNIQA_COMMIT="${GIT_COMMIT:-}"
+          if [ -n "${CHANGE_ID:-}" ]; then export OMNIQA_COMMIT=""; fi
+          export OMNIQA_BRANCH="${CHANGE_BRANCH:-${BRANCH_NAME:-}}"
+          export OMNIQA_PULL_REQUEST="${CHANGE_ID:-}"
+          python -m venv .omniqa-venv
+          . .omniqa-venv/bin/activate
+          pip install "${OMNIQA_CLI_PACKAGE:?}" typer
+          sh .omniqa/omniqa-ci.sh
+        '''
+      }
+      post {
+        always {
+          junit allowEmptyResults: true, testResults: 'omniqa-report/junit.xml'
+          archiveArtifacts allowEmptyArchive: true, artifacts: 'omniqa-report/**'
+        }
+      }
+    }
+  }
+}

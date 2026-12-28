@@ -1,7 +1,7 @@
 """Accounts and sessions. These tables are not tenant-owned, so everything here runs in a system session."""
 
 import hashlib
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import redis
 import structlog
@@ -23,7 +23,9 @@ _DUMMY = _hasher.hash("no such account")
 
 MAX_FAILED_LOGINS = 5
 LOCK_MINUTES = 15
-TOKEN_LIFETIME = {"password_reset": timedelta(hours=1), "email_verification": timedelta(days=2)}
+TOKEN_LIFETIME = {"password_reset": timedelta(hours=1), "email_verification": timedelta(days=2),
+                  "mfa_login": timedelta(minutes=5), "passkey_register": timedelta(minutes=5),
+                  "passkey_login": timedelta(minutes=5), "passkey_step_up": timedelta(minutes=5)}
 _COMMON = {"password1234", "123456789012", "qwertyuiop12", "administrator", "letmeinplease", "passwordpassword"}
 
 
@@ -31,9 +33,8 @@ def rate_limit(bucket: str, subject: str, *, limit: int, window_seconds: int) ->
     """Fixed window. If Redis is down requests are allowed; account lockout in PostgreSQL still applies."""
     key = f"rl:{bucket}:{hashlib.sha256(subject.encode()).hexdigest()[:32]}"
     try:
-        n = redis_client().incr(key)
-        if n == 1:
-            redis_client().expire(key, window_seconds)
+        with redis_client().pipeline() as p:  # one step: a counter that lost its end would lock people out for good
+            n = p.set(key, 0, ex=window_seconds, nx=True).incr(key).execute()[1]
     except redis.RedisError as e:
         log.warning("rate_limit_unavailable", error=str(e))
         return
@@ -74,8 +75,8 @@ def verify_password(user: User | None, password: str) -> bool:
         return False
 
 
-def login(db: Session, email: str, password: str, *, ip: str, user_agent: str) -> tuple[User, str]:
-    """Returns the user and a new session token. Commits, so that a failed attempt is counted despite the error."""
+def check_login(db: Session, email: str, password: str, *, ip: str) -> User:
+    """Commits, so that a failed attempt is counted despite the error. A second factor, if any, is still to come."""
     user = db.scalar(select(User).where(User.email == normalize_email(email)).with_for_update())
     ok = verify_password(user, password)
     locked = bool(user and user.locked_until and user.locked_until > now())
@@ -92,15 +93,24 @@ def login(db: Session, email: str, password: str, *, ip: str, user_agent: str) -
     user.failed_logins, user.locked_until = 0, None
     if _hasher.check_needs_rehash(user.password_hash):
         user.password_hash = _hasher.hash(password)
-    token = start_session(db, user.id, ip=ip, user_agent=user_agent)
-    audit_user(db, user.id, "auth.login", ip=ip)
-    return user, token
+    return user
 
 
-def start_session(db: Session, user_id: str, *, ip: str, user_agent: str) -> str:
+def finish_login(db: Session, user: User, *, ip: str, user_agent: str, mfa: bool = False) -> str:
+    token = start_session(db, user.id, ip=ip, user_agent=user_agent, mfa=mfa)
+    audit_user(db, user.id, "auth.login", ip=ip, method="password", mfa=mfa)
+    return token
+
+
+def start_session(db: Session, user_id: str, *, ip: str, user_agent: str, mfa: bool = False,
+                  sso_org_id: str | None = None, proved_at: datetime | None = None) -> str:
+    """`proved_at` is when the identity provider last saw the person. A password login proves it now."""
     token, hashed = new_token("oqs")
-    db.add(UserSession(user_id=user_id, token_hash=hashed, ip=ip, user_agent=user_agent[:300],
-                       expires_at=now() + timedelta(hours=get_settings().session_hours)))
+    t = now()
+    db.add(UserSession(user_id=user_id, token_hash=hashed, ip=ip[:64], user_agent=user_agent[:300],
+                       method="sso" if sso_org_id else "password", limited_to_org_id=sso_org_id,
+                       mfa_at=t if mfa else None, step_up_at=proved_at if sso_org_id else t,
+                       expires_at=t + timedelta(hours=get_settings().session_hours)))
     return token
 
 
@@ -109,6 +119,18 @@ def revoke_sessions(db: Session, user_id: str, *, except_token: str | None = Non
     if except_token:
         q = q.where(UserSession.token_hash != hash_token(except_token))
     db.execute(q.values(revoked_at=now()))
+
+
+def claim_unverified(db: Session, user: User) -> None:
+    """An organisation that owns the mailbox's domain vouches for this person. If nobody ever proved to own the mailbox,
+    whoever registered the address may be someone else, who would then share the account. Take their access away."""
+    if user.email_verified_at:
+        return
+    from ..mfa.service import reset
+
+    user.email_verified_at, user.password_hash = now(), None
+    reset(db, user.id)
+    revoke_sessions(db, user.id)
 
 
 def issue_token(db: Session, user_id: str, purpose: str) -> str:
@@ -120,6 +142,16 @@ def issue_token(db: Session, user_id: str, purpose: str) -> str:
     db.add(OneTimeToken(user_id=user_id, purpose=purpose, token_hash=hashed,
                         expires_at=now() + TOKEN_LIFETIME[purpose]))
     return token
+
+
+def peek_token(db: Session, token: str, purpose: str) -> User:
+    """Who the token is for, without using it up."""
+    user = db.scalar(select(User).join(OneTimeToken, OneTimeToken.user_id == User.id).where(
+        OneTimeToken.token_hash == hash_token(token), OneTimeToken.purpose == purpose,
+        OneTimeToken.used_at.is_(None), OneTimeToken.expires_at > now(), User.disabled_at.is_(None)))
+    if not user:
+        raise Unauthenticated("This sign-in took too long. Start again.", code="invalid_token")
+    return user
 
 
 def use_token(db: Session, token: str, purpose: str) -> User:
@@ -139,8 +171,8 @@ def set_password(db: Session, user: User, password: str) -> None:
     user.failed_logins, user.locked_until = 0, None
 
 
-def audit_user(db: Session, user_id: str, action: str, *, ip: str = "") -> None:
+def audit_user(db: Session, user_id: str, action: str, *, ip: str = "", **data) -> None:
     """Account events have no organisation of their own: record them in each one the user belongs to."""
     for org_id in db.scalars(select(Membership.organization_id).where(Membership.user_id == user_id)).all():
         db.add(AuditEvent(organization_id=org_id, actor_type="user", actor_id=user_id, action=action,
-                          target_type="user", target_id=user_id, ip=ip))
+                          target_type="user", target_id=user_id, ip=ip, data=data))

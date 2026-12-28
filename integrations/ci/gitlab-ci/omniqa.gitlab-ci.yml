@@ -1,0 +1,24 @@
+# Add to .gitlab-ci.yml, or include it:
+#   include:
+#     - local: .omniqa/omniqa.gitlab-ci.yml
+omniqa:
+  image: python:3.12-slim
+  stage: test
+  timeout: 75 minutes
+  interruptible: true
+  rules:
+    # A pipeline for a fork's merge request has no protected variables.
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - export OMNIQA_COMMIT="${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
+    - export OMNIQA_BRANCH="${CI_MERGE_REQUEST_SOURCE_BRANCH_NAME:-$CI_COMMIT_REF_NAME}"
+    - export OMNIQA_PULL_REQUEST="${CI_MERGE_REQUEST_IID:-}"
+    - pip install "${OMNIQA_CLI_PACKAGE:?}" typer
+    - sh .omniqa/omniqa-ci.sh
+  artifacts:
+    when: always
+    paths:
+      - omniqa-report
+    reports:
+      junit: omniqa-report/junit.xml

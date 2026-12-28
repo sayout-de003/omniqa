@@ -253,10 +253,10 @@ def test_symbols_and_calls_in_every_supported_language(repo, path, source, symbo
 
 
 def test_unsupported_depth_is_disclosed(repo):
-    b = repo({"a.go": "package a\n", "b.rb": "def x; end\n", "c.py": "import importlib\nimportlib.import_module(name)\n",
+    b = repo({"b.rb": "def x; end\n", "c.py": "import importlib\nimportlib.import_module(name)\n",
               "d.py": "def broken(:\n"})
     text = "\n".join(b.unresolved)
-    for expected in ("go: symbols", "ruby files were counted", "dynamic import", "d.py is not valid"):
+    for expected in ("ruby files were counted", "dynamic import", "d.py is not valid"):
         assert expected in text
 
 

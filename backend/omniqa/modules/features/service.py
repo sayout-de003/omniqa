@@ -15,6 +15,7 @@ from ...db.models import Feature, GraphEdge, GraphNode, Scenario, ScenarioExecut
 from .paths_risk import risk_of
 
 if TYPE_CHECKING:
+    from ..knowledge_graph.capabilities import Capability
     from ..knowledge_graph.service import Graph
 
 
@@ -30,6 +31,19 @@ class FeatureInventory:
             seen.add(f.id)
             f = self.by_id[f.merged_into_id]
         return f
+
+    def capability(self, c: "Capability", *, source: str, roles: list[str]) -> GraphNode:
+        """Something people can do in an area. The area is recorded too, as its parent."""
+        area = self.observe(*c.parent, source=source, roles=roles) if c.parent else None
+        node = self.observe(c.key, c.name, source=source, roles=roles)
+        child = self.by_id[node.data["feature_id"]]
+        parent = self.by_id[area.data["feature_id"]] if area else None
+        if parent is not None and parent is not child and parent.parent_id != child.id:
+            if child.key == c.key:  # not when a person merged it into something else
+                child.parent_id = child.parent_id or parent.id
+            self.g.edge(area, node, "includes", source, C.HIGH if source == Src.UI else C.MEDIUM,
+                        V.OBSERVED if source in (Src.UI, Src.API) else V.INFERRED)
+        return node
 
     def observe(self, key: str, name: str, *, source: str, roles: list[str]) -> GraphNode:
         """Record that a source knows this feature, and return its graph node."""
@@ -64,6 +78,10 @@ def merge(db: Session, feature: Feature, target: Feature) -> None:
     # Features merged earlier into this one follow it.
     for f in db.scalars(select(Feature).where(Feature.merged_into_id == feature.id)):
         f.merged_into_id = target.id
+    if target.parent_id == feature.id:
+        target.parent_id = feature.parent_id
+    for f in db.scalars(select(Feature).where(Feature.parent_id == feature.id, Feature.id != target.id)):
+        f.parent_id = target.parent_id or target.id  # two levels only: an area and what it offers
     for s in db.scalars(select(Scenario).where(Scenario.feature_id == feature.id)):
         s.feature_id = target.id
     nodes = {n.key: n for n in db.scalars(select(GraphNode).where(
@@ -102,6 +120,9 @@ def coverage(db: Session, project_id: str) -> dict[str, Any]:
     ran = select(Scenario.feature_id).join(ScenarioExecution, ScenarioExecution.scenario_id == Scenario.id).where(
         Scenario.project_id == project_id, ScenarioExecution.status.in_([R.PASSED, R.FAILED])).distinct()
     executed = {fid for fid in db.scalars(ran) if fid in ids}
+    # An area counts as covered when something in it is.
+    for found in (scenario_features, executed):
+        found |= {f.parent_id for f in active if f.id in found and f.parent_id in ids}
 
     total = db.scalar(select(func.count()).select_from(Scenario).where(
         Scenario.project_id == project_id, Scenario.state.not_in(["archived", "disabled"]))) or 0

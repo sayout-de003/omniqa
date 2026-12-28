@@ -10,7 +10,7 @@ from omniqa_contracts.discovery import AnalysisBundle, RouteInfo, SourceRef, Sym
 from omniqa_contracts.enums import Confidence as C
 from omniqa_contracts.enums import EvidenceLevel as E
 
-from ..knowledge_graph.paths import match, segments
+from ..knowledge_graph.paths import area, match, segments
 
 _PY = re.compile(r'File "([^"]+)", line (\d+)(?:, in ([\w<>.]+))?')
 _JS = re.compile(r"(?:at (?:async )?([\w$.<>\[\] ]+?) \(|at |@)((?:https?://|/|\w:\\|[\w.-]+/)[^\s():]*(?::\d+/[^\s():]*)?):(\d+):\d+\)?")
@@ -28,6 +28,19 @@ class Location:
 
     def dump(self) -> dict[str, Any]:
         return {**self.ref.model_dump(), "reason": self.reason, "confidence": self.confidence, "evidence_level": self.evidence_level}
+
+
+def reported(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Source locations that a repository scan or a database check gave with its observation, with the rule's id."""
+    rule = str(data.get("rule") or "")[:80]
+    out = []
+    for item in (data.get("source") or [])[:10]:
+        ref = SourceRef.model_validate(item)
+        path = ref.path.replace("\\", "/")
+        if path.startswith("/") or ".." in path.split("/"):
+            continue
+        out.append(Location(ref, "Reported by a check", C.MEDIUM, E.CORRELATED).dump() | ({"rule": rule} if rule else {}))
+    return out
 
 
 @dataclass
@@ -83,6 +96,10 @@ class SourceIndex:
         routes = {r.path: r for r in self.bundle.routes if r.kind == "backend" and (r.method or method).upper() == method.upper()}
         hit = match(path, routes)
         return (routes[hit[0]], hit[1]) if hit else None
+
+
+def _signs_in(path: str) -> bool:
+    return area(path)[0] == "auth.login"
 
 
 def _route_ref(index: SourceIndex, r: RouteInfo) -> SourceRef:
@@ -143,11 +160,12 @@ def correlate(index: SourceIndex | None, *, failed_requests: Iterable[dict[str, 
             if callee:
                 add(callee.ref.model_copy(update={"symbol": callee.name}), f"Called by {ref.symbol}", C.LOW, E.CORRELATED)
 
-    # 3. No request failed: the routes that the scenario used.
-    used = [("GET", page_route)] if page_route else []
-    used += [(str(r.get("method") or "GET"), str(r.get("route") or "")) for r in requests]
-    writes_first = sorted(dict.fromkeys(used), key=lambda x: x[0] == "GET")
-    for method, path in writes_first[:20]:
+    # 3. No request failed: the page that showed the failure, then the routes that the scenario used, writes first.
+    used = [(str(r.get("method") or "GET"), str(r.get("route") or "")) for r in requests]
+    if not page_route or not _signs_in(page_route):  # signing in was only the way there
+        used = [x for x in used if not _signs_in(x[1])]
+    ranked = ([("GET", page_route)] if page_route else []) + sorted(used, key=lambda x: x[0] == "GET")
+    for method, path in list(dict.fromkeys(ranked))[:20]:
         hit = index.route(method, path) if path else None
         if not hit or not segments(path):
             continue

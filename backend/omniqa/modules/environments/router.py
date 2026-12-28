@@ -17,7 +17,7 @@ Role = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,59}$")]
 
 class EnvironmentFields(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    base_url: str = Field("", max_length=2000, description="Empty only for desktop applications")
+    base_url: str = Field("", max_length=2000, description="Empty only for desktop and mobile applications")
     application_id: str | None = None
     allowed_hosts: list[str] = Field([], max_length=50, description="Extra hosts. The base URL's host is always added")
     is_production: bool = False
@@ -106,7 +106,7 @@ def _apply(ctx: Ctx, env: Environment, new: EnvironmentFields, *, confirmed: boo
     if new.agent_id and ctx.get(WorkerAgent, new.agent_id).revoked_at:
         raise Conflict("This local agent was revoked.")
     if not new.base_url and not new.allowed_apps:
-        raise Invalid("Add a base URL, or the desktop apps to test.")
+        raise Invalid("Add a base URL, or the desktop or mobile apps to test.")
     via_agent = bool(new.agent_id)
     values = new.model_dump(include=set(EnvironmentFields.model_fields))
     hosts = list(new.allowed_hosts)

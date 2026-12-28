@@ -8,11 +8,16 @@ from pathlib import Path
 from omniqa_contracts.discovery import AnalysisBundle, RouteInfo, SourceRef, StaticIssue
 from omniqa_contracts.enums import Confidence, Severity
 
-from . import manifests, schemas_code, secrets
+from . import flow, flow_js, flow_python, manifests, schemas_code, secrets
+from .csharp_code import CSharpCode
+from .go_code import GoCode
 from .index import Repo, Resolver, index, load, resolve
+from .java_code import JavaCode
 from .js_code import JsCode
 from .languages import UNPARSED_CODE
+from .php_code import PhpCode
 from .python_code import AUTH_PATH, PythonCode
+from .rust_code import RustCode
 
 MAX_SYMBOLS = 50_000
 
@@ -73,16 +78,25 @@ def analyze_tree(root: Path, *, commit_sha: str | None = None, branch: str | Non
     py.run()
     check()
     js.run()
+    others = [cls(repo, resolver) for cls in (JavaCode, GoCode, RustCode, PhpCode, CSharpCode) if repo.of(*cls.languages)]
+    for x in others:
+        check()
+        try:
+            x.run()
+        except RecursionError:
+            repo.note(f"{x.languages[0]}: some code is nested too deeply, so routes, models or tests may be missing.")
+    check()
+    report = flow.Report(repo)
+    flow_python.analyze(py, report)
+    flow_js.analyze(js, report, check)
     deps = manifests.dependencies(repo)
-    routes = sorted(py.routes + js.routes, key=lambda r: (r.path, r.method or "", r.ref.path, r.ref.line_start))
+    routes = sorted([r for x in (py, js, *others) for r in x.routes], key=lambda r: (r.path, r.method or "", r.ref.path, r.ref.line_start))
     unique = {(r.kind, r.method, r.path, r.ref.path, r.ref.line_start): r for r in routes}
     routes = list(unique.values())
 
     languages = Counter("typescript" if i["language"] == "tsx" else i["language"] for i in repo.inventory)
     for lang in sorted(set(languages) & UNPARSED_CODE):
         repo.note(f"{lang} files were counted but not parsed.")
-    for lang in sorted({"java", "go", "rust", "php", "csharp"} & set(languages)):
-        repo.note(f"{lang}: symbols, calls and imports were indexed, but routes, models and tests are not extracted.")
     symbols = [s for f in repo.files.values() for s in f.symbols]
     if len(symbols) > MAX_SYMBOLS:
         repo.note(f"Only the first {MAX_SYMBOLS} of {len(symbols)} symbols are included.")
@@ -91,7 +105,8 @@ def analyze_tree(root: Path, *, commit_sha: str | None = None, branch: str | Non
         commit_sha=commit_sha, branch=branch, languages=dict(languages.most_common()),
         frameworks=manifests.frameworks(repo, deps), dependencies=deps, files=repo.inventory,
         symbols=symbols[:MAX_SYMBOLS], imports=imports, routes=routes,
-        api_calls=js.api_calls + schemas_code.form_targets(repo), models=py.models + schemas_code.models(repo),
-        components=js.components, tests=py.tests + js.tests,
-        static_issues=py.issues + js.issues + _secret_issues(repo) + _guard_issues(routes),
+        api_calls=[*js.api_calls, *(c for x in others for c in getattr(x, "api_calls", ())), *schemas_code.form_targets(repo)],
+        models=[*py.models, *(m for x in others for m in x.models), *schemas_code.models(repo)],
+        components=js.components, tests=[t for x in (py, js, *others) for t in x.tests],
+        static_issues=flow.combine(py.issues + js.issues, list(report.found.values())) + _secret_issues(repo) + _guard_issues(routes),
         config_keys=manifests.config_keys(repo), unresolved=repo.notes())

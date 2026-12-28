@@ -1,7 +1,8 @@
 # Full stack on one host. From the repository root:
 #   cp .env.example .env    (fill in the required values)
 #   docker compose --env-file .env -f infrastructure/docker/docker-compose.yml up --build
-# Add `--profile sample` for the sample app. Database passwords go into URLs, so use URL-safe characters.
+# Profiles: `sample` for the sample app, `repair` to test proposed fixes (docs/runbooks/repair-worker.md) and `backup`
+# (docs/runbooks/backup.md). Database passwords go into URLs, so use URL-safe characters.
 name: omniqa
 
 x-hardened: &hardened
@@ -36,13 +37,49 @@ x-control: &control
     OMNIQA_GITHUB_APP_SLUG: ${OMNIQA_GITHUB_APP_SLUG:-}
     OMNIQA_GITHUB_APP_PRIVATE_KEY: ${OMNIQA_GITHUB_APP_PRIVATE_KEY:-}
     OMNIQA_GITHUB_WEBHOOK_SECRET: ${OMNIQA_GITHUB_WEBHOOK_SECRET:-}
+    OMNIQA_GITHUB_CLIENT_ID: ${OMNIQA_GITHUB_CLIENT_ID:-}
+    OMNIQA_GITHUB_CLIENT_SECRET: ${OMNIQA_GITHUB_CLIENT_SECRET:-}
+    OMNIQA_GITLAB_CLIENT_ID: ${OMNIQA_GITLAB_CLIENT_ID:-}
+    OMNIQA_GITLAB_CLIENT_SECRET: ${OMNIQA_GITLAB_CLIENT_SECRET:-}
+    OMNIQA_BITBUCKET_CLIENT_ID: ${OMNIQA_BITBUCKET_CLIENT_ID:-}
+    OMNIQA_BITBUCKET_CLIENT_SECRET: ${OMNIQA_BITBUCKET_CLIENT_SECRET:-}
     OMNIQA_SMTP_URL: ${OMNIQA_SMTP_URL:-}
+    OMNIQA_OTLP_ENDPOINT: ${OMNIQA_OTLP_ENDPOINT:-}
+    OMNIQA_METRICS_BIND: ${OMNIQA_METRICS_BIND:-}
+    OMNIQA_TRUSTED_PROXIES: ${OMNIQA_TRUSTED_PROXIES:-172.30.77.10/32}
+    OMNIQA_PAYMENT_PROVIDER: ${OMNIQA_PAYMENT_PROVIDER:-none}
+    OMNIQA_RAZORPAY_KEY_ID: ${OMNIQA_RAZORPAY_KEY_ID:-}
+    OMNIQA_RAZORPAY_KEY_SECRET: ${OMNIQA_RAZORPAY_KEY_SECRET:-}
+    OMNIQA_RAZORPAY_WEBHOOK_SECRET: ${OMNIQA_RAZORPAY_WEBHOOK_SECRET:-}
+    OMNIQA_STRIPE_SECRET_KEY: ${OMNIQA_STRIPE_SECRET_KEY:-}
+    OMNIQA_STRIPE_WEBHOOK_SECRET: ${OMNIQA_STRIPE_WEBHOOK_SECRET:-}
+    OMNIQA_MASTER_KEY_VERSION: ${OMNIQA_MASTER_KEY_VERSION:-1}
+    OMNIQA_MASTER_KEYS_PREVIOUS: ${OMNIQA_MASTER_KEYS_PREVIOUS:-}
+    OMNIQA_CUSTOMER_KEYS: ${OMNIQA_CUSTOMER_KEYS:-none}
+    OMNIQA_DEDICATED_WORKER_KEYS: ${OMNIQA_DEDICATED_WORKER_KEYS:-}
   volumes: [objects:/data]
   networks: [data, workers, egress]
   depends_on:
     migrate: {condition: service_completed_successfully}
     redis: {condition: service_healthy}
     temporal: {condition: service_started}
+
+x-worker-env: &worker-env
+  OMNIQA_WORKER_API_URL: http://api:8400
+  OMNIQA_WORKER_TOKEN: ${OMNIQA_CLOUD_WORKER_KEY:?}
+  OMNIQA_WORKER_OTLP_ENDPOINT: ${OMNIQA_OTLP_ENDPOINT:-}
+  OMNIQA_WORKER_HEALTH_FILE: /tmp/alive
+
+x-worker: &worker
+  # Longer than OMNIQA_WORKER_SHUTDOWN_GRACE_SECONDS: a running job may finish.
+  stop_grace_period: 120s
+  networks: [workers, egress]
+  depends_on: {api: {condition: service_healthy}}
+  healthcheck:
+    test: ["CMD", "python", "-c", "import os, time; assert time.time() - os.stat('/tmp/alive').st_mtime < 300"]
+    interval: 30s
+    start_period: 60s
+    retries: 3
 
 services:
   postgres:
@@ -72,7 +109,8 @@ services:
   temporal:
     image: temporalio/temporal:latest@sha256:6a61f3ebaed5f315cec908d140fc2837d2f81ff8bacd006cbbcb9ad7285ed1fa
     restart: unless-stopped
-    command: [server, start-dev, --ip, 0.0.0.0, --headless, --db-filename, /tmp/temporal.db]
+    command: [server, start-dev, --ip, 0.0.0.0, --headless, --db-filename, /home/temporal/temporal.db]
+    volumes: [temporal:/home/temporal]
     networks: [data]
 
   migrate:
@@ -93,13 +131,15 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8400/readyz', timeout=3)"]
       interval: 5s
       retries: 20
+    stop_grace_period: 30s
 
   control-worker:
     <<: *control
+    stop_grace_period: 45s
     command: [python, -m, omniqa.workflows.worker]
 
   web-worker:
-    <<: *hardened
+    <<: [*worker, *hardened]
     image: omniqa/web-worker
     build: {context: ../.., dockerfile: infrastructure/docker/web-worker.Dockerfile}
     tmpfs: ["/tmp:size=2g", "/home/omniqa:uid=10001,size=512m"]
@@ -107,13 +147,68 @@ services:
     mem_limit: 3g
     pids_limit: 1024
     environment:
-      OMNIQA_WORKER_API_URL: http://api:8400
-      OMNIQA_WORKER_TOKEN: ${OMNIQA_CLOUD_WORKER_KEY:?}
+      <<: *worker-env
       # Chromium's own sandbox needs user namespaces that this container drops. The container is the boundary.
       OMNIQA_WORKER_CHROMIUM_SANDBOX: "false"
-      OMNIQA_WORKER_OPERATIONS: '["browser.discover","browser.execute_scenario","browser.audit","api.execute_scenario","repository.analyze","connection.check"]'
-    networks: [workers, egress]
-    depends_on: {api: {condition: service_healthy}}
+      OMNIQA_WORKER_OPERATIONS: '["browser.discover","browser.execute_scenario","browser.audit","api.execute_scenario","repository.analyze","connection.check","database.check","performance.load","security.scan"]'
+
+  # Takes proposed fixes and has them tested by its own Docker daemon, never by the one of this host.
+  repair-worker:
+    <<: [*worker, *hardened]
+    profiles: [repair]
+    image: omniqa/repair-worker
+    build: {context: ../.., dockerfile: infrastructure/docker/web-worker.Dockerfile, target: repair-worker}
+    tmpfs: ["/tmp:size=2g", "/home/omniqa:uid=10001,size=512m"]
+    group_add: ["1000"]  # may use the daemon's socket
+    shm_size: 1g
+    mem_limit: 3g
+    pids_limit: 1024
+    environment:
+      <<: *worker-env
+      OMNIQA_WORKER_CHROMIUM_SANDBOX: "false"  # as above
+      OMNIQA_WORKER_OPERATIONS: '["repair.verify"]'
+      DOCKER_HOST: unix:///sandbox/docker.sock
+      # The daemon below has no cgroups of its own. Its container carries the limits, and one job runs at a time.
+      OMNIQA_SANDBOX_OUTER_LIMITS: "1"
+    volumes: [sandbox-socket:/sandbox]
+    depends_on: {api: {condition: service_healthy}, sandbox: {condition: service_healthy}}
+
+  # Rootless Docker: root in here is an ordinary user of the host. It has no credentials and no route to our services.
+  # The unconfined profiles are needed to create user namespaces; the container is not privileged.
+  sandbox:
+    profiles: [repair]
+    restart: unless-stopped
+    image: omniqa/sandbox
+    build: {context: ../.., dockerfile: infrastructure/docker/sandbox.Dockerfile}
+    security_opt: [seccomp=unconfined, apparmor=unconfined, systempaths=unconfined]
+    devices: [/dev/net/tun]
+    mem_limit: 6g
+    memswap_limit: 6g
+    cpus: 4
+    pids_limit: 2048
+    volumes: [sandbox-socket:/sandbox, sandbox-data:/home/rootless/.local/share/docker]
+    networks: [sandbox]
+    healthcheck: {test: ["CMD", "docker", "--host", "unix:///sandbox/docker.sock", "info"], interval: 5s, timeout: 10s, retries: 24}
+
+  # docker compose ... run --rm backup create --target /backups
+  backup:
+    <<: *hardened
+    profiles: [backup]
+    restart: "no"
+    image: omniqa/backup
+    build: {context: ../.., dockerfile: infrastructure/docker/control-plane.Dockerfile, target: backup}
+    environment:
+      OMNIQA_DATABASE_URL_OWNER: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:?}@postgres/omniqa
+      OMNIQA_STORAGE_PATH: /data/objects
+      OMNIQA_MASTER_KEY: ${OMNIQA_MASTER_KEY:?}
+      OMNIQA_MASTER_KEY_VERSION: ${OMNIQA_MASTER_KEY_VERSION:-1}
+      OMNIQA_MASTER_KEYS_PREVIOUS: ${OMNIQA_MASTER_KEYS_PREVIOUS:-}
+      OMNIQA_BACKUP_S3_ENDPOINT: ${OMNIQA_BACKUP_S3_ENDPOINT:-}
+      AWS_ACCESS_KEY_ID: ${OMNIQA_BACKUP_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${OMNIQA_BACKUP_SECRET_ACCESS_KEY:-}
+    volumes: ["objects:/data", "${OMNIQA_BACKUP_DIR:-backups}:/backups", /work]
+    networks: [data, egress]
+    depends_on: {postgres: {condition: service_healthy}}
 
   dashboard:
     <<: *hardened
@@ -121,8 +216,11 @@ services:
     build: {context: ../.., dockerfile: infrastructure/docker/dashboard.Dockerfile}
     tmpfs: ["/tmp:uid=101", "/etc/nginx/conf.d:uid=101"]
     ports: ["127.0.0.1:5273:8080"]
-    networks: [workers, front]
-    depends_on: {api: {condition: service_healthy}}
+    networks:
+      workers: {ipv4_address: 172.30.77.10}  # the API trusts the client address that this proxy reports
+      front: {}
+    # nginx looks the API's address up once, so it restarts with the API.
+    depends_on: {api: {condition: service_healthy, restart: true}}
 
   # Test it through a local agent: cloud workers refuse private addresses by design.
   sample-app:
@@ -135,10 +233,18 @@ services:
 
 networks:
   data: {internal: true}     # databases: not reachable from workers
-  workers: {internal: true}  # workers and dashboard to the API
+  workers:  # workers and dashboard to the API
+    internal: true
+    # Automatic addresses come from the upper half, so that nobody else gets the dashboard's.
+    ipam: {config: [{subnet: 172.30.77.0/24, ip_range: 172.30.77.128/25}]}
   egress: {}
+  sandbox: {}  # package registries for the repair sandbox, and nothing of ours
   front: {}
 
 volumes:
   postgres:
   objects:
+  temporal:
+  backups:
+  sandbox-socket:
+  sandbox-data:

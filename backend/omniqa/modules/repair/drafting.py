@@ -2,6 +2,7 @@
 
 import difflib
 import re
+from collections.abc import Container
 
 from ...agents.contracts import PatchProposal
 from ...core.errors import Invalid
@@ -31,7 +32,12 @@ def to_patch(p: PatchProposal, files: dict[str, str]) -> str:
     if not parts:
         raise Invalid("The proposal changes nothing")
     for f in p.new_files:
-        if not _NAME.fullmatch(f.path) or ".." in f.path.split("/") or not is_test(f.path) or f.path in files:
-            raise Invalid(f"A proposal may only add new test files: {f.path[:200]}")
-        parts.append(diff_file(f.path, None, f.content if f.content.endswith("\n") else f.content + "\n"))
+        parts.append(diff_file(f.path, None, new_test(f.path, f.content, files)))
     return "".join(parts)
+
+
+def new_test(path: str, content: str, known: Container[str]) -> str:
+    """The content of a new test file, if this is one."""
+    if not _NAME.fullmatch(path) or ".." in path.split("/") or not is_test(path) or path in known:
+        raise Invalid(f"A proposal may only add new test files: {path[:200]}")
+    return content if content.endswith("\n") else content + "\n"

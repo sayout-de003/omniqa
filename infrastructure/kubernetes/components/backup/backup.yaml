@@ -1,0 +1,46 @@
+# Secret omniqa-backup: OMNIQA_DATABASE_URL_OWNER, OMNIQA_MASTER_KEY (also OMNIQA_MASTER_KEY_VERSION and
+# OMNIQA_MASTER_KEYS_PREVIOUS after a rotation), AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: omniqa-backup, namespace: omniqa}
+data:
+  TARGET: s3://omniqa-backups/production
+  KEEP: "14"
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: omniqa-backup, namespace: omniqa}
+spec:
+  schedule: "20 2 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 21600
+      template:
+        metadata: {labels: {app: omniqa-backup, omniqa/data-access: "true"}}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: backup
+              image: omniqa/backup
+              command: [sh, -c]
+              args: ['python -m omniqa.ops.backup create --target "$TARGET" && python -m omniqa.ops.backup prune --target "$TARGET" --keep "$KEEP"']
+              envFrom:
+                - configMapRef: {name: omniqa-config}
+                - configMapRef: {name: omniqa-backup}
+                - secretRef: {name: omniqa-backup}
+              securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+              resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {memory: 2Gi}}
+              volumeMounts:
+                - {name: work, mountPath: /work}
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - {name: work, emptyDir: {sizeLimit: 50Gi}}
+            - {name: tmp, emptyDir: {}}

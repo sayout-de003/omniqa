@@ -27,7 +27,7 @@ def upgrade() -> None:
     op.execute("alter table organizations force row level security")
     op.execute("create policy tenant on organizations using (id = current_setting('app.org_id', true))")
     # Account secrets are for the authentication code only. Tenant code may show who a member is.
-    for t in ("user_sessions", "one_time_tokens", "users"):
+    for t in ("user_sessions", "one_time_tokens", "user_mfa", "recovery_codes", "passkeys", "users"):
         op.execute(f"revoke all on {t} from omniqa_app")
     op.execute("grant select (id, email, name, created_at, disabled_at) on users to omniqa_app")
     for t in APPEND_ONLY_TABLES:

@@ -15,8 +15,7 @@ router = APIRouter()
 
 class ApplicationIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    kind: Literal["web", "api", "desktop"] = Field(
-        "web", description="android and ios are not supported yet: no mobile workers exist")
+    kind: Literal["web", "api", "desktop", "android", "ios"] = "web"
 
 
 class ApplicationPatch(BaseModel):

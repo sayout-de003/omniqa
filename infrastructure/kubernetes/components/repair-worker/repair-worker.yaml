@@ -1,0 +1,111 @@
+# Rootless Docker needs a privileged container to create its user namespaces. Hence a namespace of its own, and nodes
+# that run nothing else: label and taint them with omniqa.dev/sandbox=true (NoSchedule).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: omniqa-sandbox
+  labels: {pod-security.kubernetes.io/enforce: privileged, pod-security.kubernetes.io/warn: privileged}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: repair-worker, namespace: omniqa-sandbox}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: repair-worker}}
+  template:
+    metadata: {labels: {app: repair-worker}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 120
+      nodeSelector: {omniqa.dev/sandbox: "true"}
+      tolerations: [{key: omniqa.dev/sandbox, operator: Equal, value: "true", effect: NoSchedule}]
+      # For a virtual machine around the whole pod, install Kata Containers and set runtimeClassName in an overlay.
+      securityContext: {runAsNonRoot: true, fsGroup: 1000, supplementalGroups: [1000]}
+      containers:
+        - name: repair-worker
+          image: omniqa/repair-worker
+          env:
+            - {name: OMNIQA_WORKER_API_URL, value: "http://api.omniqa:8400"}
+            - {name: OMNIQA_WORKER_CHROMIUM_SANDBOX, value: "false"} # the pod is the boundary
+            - {name: OMNIQA_WORKER_OPERATIONS, value: '["repair.verify"]'}
+            - {name: OMNIQA_WORKER_HEALTH_FILE, value: /tmp/alive}
+            - {name: DOCKER_HOST, value: "unix:///sandbox/docker.sock"}
+            # The daemon has no cgroups of its own. The limits of its container apply, and one job runs at a time.
+            - {name: OMNIQA_SANDBOX_OUTER_LIMITS, value: "1"}
+          envFrom: [{secretRef: {name: omniqa-worker}}]
+          startupProbe:
+            exec: {command: [sh, -c, 'test -n "$(find /tmp/alive -mmin -5)"']}
+            periodSeconds: 10
+            failureThreshold: 12
+          livenessProbe:
+            exec: {command: [sh, -c, 'test -n "$(find /tmp/alive -mmin -5)"']}
+            periodSeconds: 60
+            failureThreshold: 2
+          securityContext:
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+          resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "2", memory: 3Gi}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: home, mountPath: /home/omniqa}
+            - {name: shm, mountPath: /dev/shm}
+            - {name: socket, mountPath: /sandbox}
+        - name: sandbox
+          image: omniqa/sandbox
+          securityContext: {runAsUser: 1000, runAsGroup: 1000, privileged: true}
+          startupProbe:
+            exec: {command: [docker, --host, "unix:///sandbox/docker.sock", info]}
+            periodSeconds: 5
+            timeoutSeconds: 10
+            failureThreshold: 24
+          livenessProbe:
+            exec: {command: [docker, --host, "unix:///sandbox/docker.sock", info]}
+            periodSeconds: 60
+            timeoutSeconds: 30
+            failureThreshold: 3
+          resources: {requests: {cpu: "1", memory: 2Gi}, limits: {cpu: "4", memory: 6Gi, ephemeral-storage: 22Gi}}
+          volumeMounts:
+            - {name: socket, mountPath: /sandbox}
+            - {name: images, mountPath: /home/rootless/.local/share/docker}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 2Gi}}
+        - {name: home, emptyDir: {sizeLimit: 512Mi}}
+        - {name: shm, emptyDir: {medium: Memory, sizeLimit: 1Gi}}
+        - {name: socket, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
+        - {name: images, emptyDir: {sizeLimit: 20Gi}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: repair-worker, namespace: omniqa-sandbox}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    # Leases and results. The two containers share one network, so the daemon can reach this port too. It has no token,
+    # and the containers it starts have either no network or only the registry proxy.
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: omniqa}}
+          podSelector: {matchLabels: {app: api}}
+      ports: [{port: 8400}]
+    # Source hosts, image and package registries
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+      ports: [{port: 443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: api-ingress-repair, namespace: omniqa}
+spec:
+  podSelector: {matchLabels: {app: api}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: omniqa-sandbox}}, podSelector: {matchLabels: {app: repair-worker}}}]
+      ports: [{port: 8400}]

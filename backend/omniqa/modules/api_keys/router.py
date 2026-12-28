@@ -47,6 +47,7 @@ def list_keys(page: Page, ctx: Annotated[Ctx, Depends(require("apikeys:manage"))
 @router.post("", response_model=ApiKeyCreated, status_code=201)
 def create_key(body: ApiKeyIn, ctx: Annotated[Ctx, Depends(require("apikeys:manage"))]):
     """A key never gets more than its creator has, and loses what the creator later loses."""
+    ctx.need_step_up()
     scopes = check_permission_names(body.scopes)
     require_covers(ctx, scopes)
     if ctx.principal.kind == "api_key" and "apikeys:manage" in scopes:

@@ -1,0 +1,33 @@
+# Merge into bitbucket-pipelines.yml. Set the OMNIQA_ variables in the repository's settings and mark OMNIQA_API_KEY as secured.
+# Pull requests from forks do not start pipelines in your repository.
+image: python:3.12-slim
+
+definitions:
+  steps:
+    - step: &omniqa
+        name: OmniQA
+        max-time: 75
+        script:
+          - export OMNIQA_COMMIT="$BITBUCKET_COMMIT"
+          - export OMNIQA_BRANCH="${BITBUCKET_BRANCH:-}"
+          - export OMNIQA_PULL_REQUEST="${BITBUCKET_PR_ID:-}"
+          - export OMNIQA_REPORT_DIR="test-results" # Bitbucket looks for JUnit files in this folder
+          - pip install "${OMNIQA_CLI_PACKAGE:?}" typer
+          - sh .omniqa/omniqa-ci.sh
+        artifacts:
+          - test-results/**
+
+pipelines:
+  pull-requests:
+    "**":
+      - step: *omniqa
+  branches:
+    main:
+      - step: *omniqa
+      # After your own deployment step, tell OmniQA to test the new version:
+      # - step:
+      #     name: Test the deployment
+      #     script:
+      #       - export OMNIQA_COMMIT="$BITBUCKET_COMMIT" OMNIQA_BRANCH="$BITBUCKET_BRANCH"
+      #       - export OMNIQA_DELIVERY="$BITBUCKET_PIPELINE_UUID"
+      #       - python .omniqa/omniqa-deployed.py

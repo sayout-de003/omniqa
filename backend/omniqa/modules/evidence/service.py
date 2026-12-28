@@ -77,6 +77,7 @@ def upload(c: ExecutionClaims, meta: EvidenceMeta, data: bytes) -> EvidenceRecei
         job = db.scalar(select(m.TestJob).where(m.TestJob.id == c.job_id, m.TestJob.organization_id == c.org_id))
         if job is None or job.lease_id != c.lease_id:
             raise Conflict("This lease is no longer valid. Stop the job.", code="lease_lost")
+        meta.scenario_execution_id = meta.scenario_execution_id or None  # a job outside a run has none
         if meta.scenario_execution_id:
             ex = db.get(m.ScenarioExecution, meta.scenario_execution_id)
             if ex is None or ex.job_id != job.id:
@@ -153,11 +154,12 @@ def redact(db: Session, row: m.EvidenceAsset, *, texts: list[str], regions: list
 
 
 def purge_expired(limit: int = 500) -> int:
-    """Delete evidence past its retention. Approved visual baselines are kept while in use."""
+    """Delete evidence past its retention. Approved visual baselines and mobile builds are kept while in use."""
     in_use = select(m.VisualBaseline.evidence_id)
     with system_session() as db:
         due = db.execute(select(m.EvidenceAsset.organization_id, m.EvidenceAsset.id).where(
-            m.EvidenceAsset.expires_at < m.now(), m.EvidenceAsset.id.not_in(in_use)).limit(limit)).all()
+            m.EvidenceAsset.expires_at < m.now(), m.EvidenceAsset.id.not_in(in_use),
+            m.EvidenceAsset.id.not_in(select(m.MobileBuild.evidence_id))).limit(limit)).all()
     for org_id, id_ in due:
         with tenant_session(org_id) as db:
             row = db.get(m.EvidenceAsset, id_)

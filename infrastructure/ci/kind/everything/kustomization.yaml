@@ -1,0 +1,5 @@
+# The base with every component, for validation.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../../../kubernetes/base]
+components: [../../../kubernetes/components/backup, ../../../kubernetes/components/repair-worker]

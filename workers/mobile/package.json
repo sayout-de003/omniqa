@@ -1,0 +1,14 @@
+{
+  "name": "@omniqa/mobile-driver",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Appium and its drivers for OmniQA mobile tests. Started by omniqa_worker.mobile.",
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "appium": "2.19.0",
+    "appium-uiautomator2-driver": "4.2.9"
+  },
+  "optionalDependencies": {
+    "appium-xcuitest-driver": "9.10.5"
+  }
+}

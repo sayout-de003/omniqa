@@ -8,7 +8,16 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from omniqa_contracts.enums import Autonomy, EvidenceType
-from playwright.sync_api import BrowserContext, Dialog, Page, Request, Response, sync_playwright
+from playwright.sync_api import (
+    BrowserContext,
+    Dialog,
+    Download,
+    Locator,
+    Page,
+    Request,
+    Response,
+    sync_playwright,
+)
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
@@ -17,7 +26,8 @@ from ..errors import DeadlineExceeded, EnvironmentFailure, InfrastructureError, 
 from ..http_client import HttpResult
 from ..proxy import HEADER
 from ..runtime import JobContext
-from .dom import FINGERPRINT
+from .dom import EFFECTS, FINGERPRINT
+from .downloads import SizeGuard
 
 SENSITIVE = ("input[type=password], input[autocomplete$='-password' i], input[autocomplete='one-time-code'], "
              "input[name*='passw' i], input[id*='passw' i], input[name*='secret' i], input[name*='token' i]")
@@ -50,6 +60,10 @@ class BrowserSession:
         self._videos: list[Any] = []
         self._traces: list[Path] = []
         self._owner: BrowserSession | None = None
+        self.browser_name: str = getattr(ctx.input, "browser", None) or ctx.config.browser
+        self.keep_downloads = False  # only a scenario keeps files; exploration and audits cancel them
+        self.downloads: list[Download] = []
+        self.guard: SizeGuard | None = None
 
     @classmethod
     def sibling(cls, other: "BrowserSession") -> "BrowserSession":
@@ -65,16 +79,27 @@ class BrowserSession:
             return self
         self._pw = sync_playwright().start()
         try:
-            c = self.ctx.config
+            chromium = self.browser_name == "chromium"
             args = ["--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-                    "--disable-background-networking"] if c.browser == "chromium" else []
+                    "--disable-background-networking"] if chromium else []
             # "<-loopback>" removes Chromium's built-in rule that localhost does not use the proxy.
-            proxy = {"server": self.ctx.proxy_url} | ({"bypass": "<-loopback>"} if c.browser == "chromium" else {})
-            extra = {"chromium_sandbox": c.chromium_sandbox} if c.browser == "chromium" else {}
-            self.browser = getattr(self._pw, c.browser).launch(proxy=proxy, args=args, **extra)
+            proxy = {"server": self.ctx.proxy_url} | ({"bypass": "<-loopback>"} if chromium else {})
+            extra: dict[str, Any] = {"chromium_sandbox": self.ctx.config.chromium_sandbox} if chromium else {}
+            if self.browser_name == "firefox":  # the same two rules for Firefox: loopback uses the proxy, no direct UDP
+                extra["firefox_user_prefs"] = {"network.proxy.allow_hijacking_localhost": True,
+                                               "media.peerconnection.enabled": False, "network.http.http3.enable": False}
+            folder = self.ctx.workdir / "downloads"
+            self.browser = getattr(self._pw, self.browser_name).launch(proxy=proxy, args=args, downloads_path=folder, **extra)
+            if self.keep_downloads:
+                self.guard = SizeGuard(folder, self.ctx.proxy)
             self.new_context()
         except PlaywrightError as e:
+            if self.guard:
+                self.guard.close()
             self._pw.stop()
+            if "Executable doesn't exist" in str(e):
+                raise InfrastructureError(f"{self.browser_name.capitalize()} is not installed on this worker. "
+                                          f"Run: playwright install --with-deps {self.browser_name}") from None
             raise InfrastructureError(f"The browser did not start: {str(e).splitlines()[0]}") from None
         return self
 
@@ -88,6 +113,8 @@ class BrowserSession:
         except PlaywrightError:
             pass
         finally:
+            if self.guard:
+                self.guard.close()
             self._pw.stop()
             self.ctx.meter("browser_seconds", time.monotonic() - self._started)
         if isinstance(e, PlaywrightError) and is_crash(e):
@@ -107,8 +134,12 @@ class BrowserSession:
         self.context = self.browser.new_context(**options)
         self.context.set_default_timeout(8000)
         self.context.set_default_navigation_timeout(25000)
+        self.context.add_init_script(EFFECTS)
         if self.init_script:
             self.context.add_init_script(self.init_script)
+        if self.browser_name != "chromium":
+            # Firefox and WebKit have their own rules for when a proxy applies, so requests are also refused here.
+            self.context.route(self._outside, lambda route: route.abort("blockedbyclient"))
         if self.ctx.policy.autonomy == Autonomy.OBSERVE:
             self.context.route("**/*", self._observe_only)
         self.context.on("request", self._on_request)
@@ -120,6 +151,7 @@ class BrowserSession:
             self.context.tracing.start(screenshots=True, snapshots=True)
         self.page = self.context.new_page()
         self._pending.clear()
+        self.downloads = []
         self._read_only = True
         return self.page
 
@@ -155,7 +187,10 @@ class BrowserSession:
             self.ctx.event("policy.blocked", f"Observe mode stopped {r.method} {route_of(r.url)}")
             route.abort("blockedbyclient")
         else:
-            route.continue_()
+            route.fallback()
+
+    def _outside(self, url: str) -> bool:
+        return url.startswith(("http:", "https:", "ws:", "wss:")) and not self.in_scope(url)
 
     # ---- signals
     def in_scope(self, url: str) -> bool:
@@ -167,10 +202,21 @@ class BrowserSession:
         page.on("console", self._on_console)
         page.on("dialog", self._on_dialog)
         page.on("download", self._on_download)
+        page.on("filechooser", self._on_file_chooser)
+
+    def _on_file_chooser(self, _chooser) -> None:
+        self.activity += 1
 
     def _on_download(self, d) -> None:
         self.activity += 1
         self.ctx.event("download.started", d.suggested_filename)
+        if self.keep_downloads and not self.guard.exceeded:
+            self.downloads.append(d)
+            return
+        try:
+            d.cancel()
+        except PlaywrightError:
+            pass
 
     def _on_dialog(self, d: Dialog) -> None:
         self.activity += 1
@@ -310,10 +356,11 @@ class BrowserSession:
         return self.ctx.upload(EvidenceType.SCREENSHOT, data, "image/png", label, execution_id,
                                {"url": self.page.url, "viewport": f"{self.viewport[0]}x{self.viewport[1]}", **extra})
 
-    def capture(self, mask: list[str] = (), full_page: bool = False) -> bytes | None:
+    def capture(self, mask: list[str] = (), full_page: bool = False, element: Locator | None = None) -> bytes | None:
+        common: dict[str, Any] = {"animations": "disabled", "caret": "hide", "timeout": 15000, "mask_color": "#777777",
+                                  "mask": [self.page.locator(s) for s in [SENSITIVE, *mask]]}
         try:
-            return self.page.screenshot(full_page=full_page, animations="disabled", caret="hide", timeout=15000,
-                                        mask=[self.page.locator(s) for s in [SENSITIVE, *mask]], mask_color="#777777")
+            return element.screenshot(**common) if element else self.page.screenshot(full_page=full_page, **common)
         except PlaywrightError as e:
             if is_crash(e):
                 raise

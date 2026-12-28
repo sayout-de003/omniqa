@@ -8,8 +8,8 @@ from sqlalchemy import select
 from ...core.context import Ctx, require
 from ...core.errors import Conflict, NotFound
 from ...core.pagination import Page, paginate
-from ...db.models import Finding, Project, RepairExecution, RepairProposal, Repository
-from . import service
+from ...db.models import Finding, Project, RepairExecution, RepairProposal, Repository, StartConfiguration
+from . import replay, service
 
 router = APIRouter()
 
@@ -40,8 +40,16 @@ class VerificationOut(BaseModel):
     created_at: datetime
 
 
+class SuggestedTest(BaseModel):
+    path: str
+    content: str
+    explanation: str
+    added: bool = Field(description="It is part of the patch now")
+
+
 class RepairDetail(RepairOut):
     patch: str
+    suggested_test: SuggestedTest | None
     verifications: list[VerificationOut]
 
 
@@ -71,13 +79,36 @@ class RejectBody(BaseModel):
     reason: str = Field("", max_length=2000)
 
 
+Argv = Annotated[list[Annotated[str, Field(min_length=1, max_length=2000)]], Field(min_length=1, max_length=50)]
+
+
+class StartConfigurationIn(BaseModel):
+    """How the application starts inside the sandbox. Commands are lists of arguments, not shell text. There is no network
+    and no database server, and the project's dependencies are already installed."""
+
+    start_command: Argv
+    port: int = Field(ge=1024, le=65535, description="Where the application listens on localhost")
+    ready_path: str = Field("/", pattern=r"^/[^\s\\]*$", max_length=500, description="Any answer from this path means that it has started")
+    setup_commands: list[Argv] = Field([], max_length=10, description="Run once before the start, such as a build or a migration")
+    test_command: list[Annotated[str, Field(min_length=1, max_length=2000)]] = Field([], max_length=50, description="Empty = detected")
+    environment: dict[Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,99}$")], Annotated[str, Field(max_length=2000)]] = Field(
+        {}, max_length=50, description="Made-up values only")
+    accounts_environment_id: str | None = Field(None, description="Environment whose test accounts exist in the application's own test data")
+
+
+class StartConfigurationOut(StartConfigurationIn):
+    repository_id: str
+    set_by: str | None
+    updated_at: datetime
+
+
 def _out(p: RepairProposal) -> RepairOut:
     return RepairOut.model_validate(p, from_attributes=True)
 
 
 def _detail(ctx: Ctx, p: RepairProposal) -> RepairDetail:
     runs = ctx.db.scalars(select(RepairExecution).where(RepairExecution.proposal_id == p.id).order_by(RepairExecution.id.desc()))
-    return RepairDetail(**_out(p).model_dump(), patch=p.patch, verifications=[VerificationOut.model_validate(r, from_attributes=True) for r in runs])
+    return RepairDetail(**_out(p).model_dump(), patch=p.patch, suggested_test=p.suggested_test, verifications=[VerificationOut.model_validate(r, from_attributes=True) for r in runs])
 
 
 @router.post("/findings/{finding_id}/repair-proposals", status_code=201)
@@ -115,6 +146,22 @@ def verify(proposal_id: str, ctx: Annotated[Ctx, Depends(require("repairs:propos
     return _detail(ctx, p)
 
 
+@router.post("/repair-proposals/{proposal_id}/suggest-test")
+def suggest_test(proposal_id: str, ctx: Annotated[Ctx, Depends(require("repairs:propose"))]) -> RepairDetail:
+    p = ctx.get(RepairProposal, proposal_id)
+    service.suggest_test(ctx.db, p)
+    ctx.audit("repair.test_suggested", "repair_proposal", p.id, path=p.suggested_test["path"])
+    return _detail(ctx, p)
+
+
+@router.post("/repair-proposals/{proposal_id}/add-suggested-test")
+def add_suggested_test(proposal_id: str, ctx: Annotated[Ctx, Depends(require("repairs:propose"))]) -> RepairDetail:
+    p = ctx.get(RepairProposal, proposal_id)
+    service.add_suggested_test(ctx.db, p)
+    ctx.audit("repair.test_added", "repair_proposal", p.id, path=p.suggested_test["path"])
+    return _detail(ctx, p)
+
+
 @router.post("/repair-proposals/{proposal_id}/approve")
 def approve(proposal_id: str, body: ApproveBody, ctx: Annotated[Ctx, Depends(require("repairs:approve"))]) -> RepairDetail:
     p = ctx.get(RepairProposal, proposal_id)
@@ -128,7 +175,7 @@ def approve(proposal_id: str, body: ApproveBody, ctx: Annotated[Ctx, Depends(req
 def reject(proposal_id: str, body: RejectBody, ctx: Annotated[Ctx, Depends(require("repairs:approve"))]) -> RepairDetail:
     p = ctx.get(RepairProposal, proposal_id)
     if p.status in ("pr_open", "merged"):
-        raise Conflict("Close the pull request on GitHub instead")
+        raise Conflict("Close the pull request where your code is hosted instead")
     p.status, p.decided_by = "rejected", ctx.principal.user_id
     ctx.audit("repair.reject", "repair_proposal", p.id, reason=body.reason)
     ctx.db.flush()
@@ -138,7 +185,49 @@ def reject(proposal_id: str, body: RejectBody, ctx: Annotated[Ctx, Depends(requi
 @router.post("/repair-proposals/{proposal_id}/create-pull-request")
 def create_pull_request(proposal_id: str, ctx: Annotated[Ctx, Depends(require("repairs:approve"))]) -> RepairDetail:
     p = ctx.get(RepairProposal, proposal_id)
-    pr = service.open_pull_request(ctx.db, p)
-    ctx.audit("repair.pull_request", "repair_proposal", p.id, url=pr["html_url"], branch=p.branch)
+    url = service.open_pull_request(ctx.db, p)
+    ctx.audit("repair.pull_request", "repair_proposal", p.id, url=url, branch=p.branch)
     ctx.db.flush()
     return _detail(ctx, p)
+
+
+# ---------------------------------------------------------------- start configuration
+def _config_out(c: StartConfiguration) -> StartConfigurationOut:
+    return StartConfigurationOut.model_validate(c, from_attributes=True)
+
+
+@router.get("/repositories/{repository_id}/start-configuration")
+def get_start_configuration(repository_id: str, ctx: Annotated[Ctx, Depends(require("projects:read"))]) -> StartConfigurationOut | None:
+    c = replay.configuration(ctx.db, ctx.get(Repository, repository_id).id)
+    return c and _config_out(c)
+
+
+@router.put("/repositories/{repository_id}/start-configuration")
+def put_start_configuration(repository_id: str, body: StartConfigurationIn,
+                            ctx: Annotated[Ctx, Depends(require("integrations:manage"))]) -> StartConfigurationOut:
+    repo = ctx.get(Repository, repository_id)
+    replay.check_configuration(ctx.db, repo, commands=[body.start_command, body.test_command, *body.setup_commands], environment=body.environment,
+                               accounts_environment_id=body.accounts_environment_id)
+    if body.accounts_environment_id:  # test accounts are handed to the project's own code
+        ctx.need("credentials:manage")
+    c = replay.configuration(ctx.db, repo.id)
+    if c is None:
+        c = StartConfiguration(organization_id=ctx.org_id, repository_id=repo.id)
+    for k, v in body.model_dump().items():
+        setattr(c, k, v)
+    c.set_by = ctx.principal.user_id
+    ctx.db.add(c)
+    ctx.db.flush()
+    ctx.audit("repository.start_configuration_set", "repository", repo.id, project_id=repo.project_id, start_command=body.start_command,
+              port=body.port, environment=sorted(body.environment))
+    return _config_out(c)
+
+
+@router.delete("/repositories/{repository_id}/start-configuration", status_code=204)
+def delete_start_configuration(repository_id: str, ctx: Annotated[Ctx, Depends(require("integrations:manage"))]):
+    repo = ctx.get(Repository, repository_id)
+    c = replay.configuration(ctx.db, repo.id)
+    if c is None:
+        raise NotFound("This repository has no start configuration")
+    ctx.audit("repository.start_configuration_removed", "repository", repo.id, project_id=repo.project_id)
+    ctx.db.delete(c)

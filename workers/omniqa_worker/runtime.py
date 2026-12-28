@@ -9,12 +9,14 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from contextvars import copy_context
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import structlog
+from omniqa_contracts import tracing
 from omniqa_contracts.enums import EvidenceType, FailureClassification, Operation
 from omniqa_contracts.protocol import (
     INPUT_MODELS,
@@ -27,6 +29,7 @@ from omniqa_contracts.protocol import (
     LeasedJob,
     LeaseRequest,
 )
+from opentelemetry.context import get_current
 from pydantic import BaseModel
 
 from .config import VERSION, WorkerConfig
@@ -56,6 +59,11 @@ HANDLERS: dict[Operation, Callable[["JobContext"], dict]] = {
     Operation.REPOSITORY_ANALYZE: _lazy("repo.handler:analyze"),
     Operation.REPAIR_VERIFY: _lazy("sandbox.handler:verify_repair"),
     Operation.DESKTOP_EXECUTE_SCENARIO: _lazy("desktop.handler:execute_scenario"),
+    Operation.MOBILE_EXECUTE_SCENARIO: _lazy("mobile.handler:execute_scenario"),
+    Operation.MOBILE_DISCOVER: _lazy("mobile.explore:discover"),
+    Operation.DATABASE_CHECK: _lazy("database.handler:check"),
+    Operation.PERFORMANCE_LOAD: _lazy("load.handler:run"),
+    Operation.SECURITY_SCAN: _lazy("scan.handler:scan"),
 }
 
 
@@ -73,10 +81,11 @@ class ControlPlane:
 
     def _call(self, method: str, path: str, token: str, attempts: int = 6, missing: str | None = None,
               **kw) -> httpx.Response:
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = {"Authorization": f"Bearer {token}", **tracing.headers()}
         if "content" in kw:
             headers["Content-Type"] = "application/json"
         for attempt in range(attempts):
+            self.config.alive()
             try:
                 r = self.http.request(method, path, headers=headers, **kw)
                 if missing and r.status_code == 404:
@@ -138,6 +147,7 @@ class JobContext:
         self.job = leased.job
         self.input: Any = INPUT_MODELS[leased.job.operation].model_validate(leased.job.input)
         self.accounts: list[Account] = leased.accounts
+        self.secrets: dict[str, str] = leased.secrets
         self.policy = leased.job.policy
         self.workdir = workdir
         self.proxy = proxy
@@ -145,6 +155,8 @@ class JobContext:
         self.usage: dict[str, float] = {}
         self.evidence_ids: list[str] = []
         self.redactor = Redactor([a.password for a in leased.accounts], [a.username for a in leased.accounts])
+        for value in leased.secrets.values():
+            self.redactor.add_secret(value)
         source = getattr(self.input, "source", None)
         if source is not None and source.token:
             self.redactor.add_secret(source.token)
@@ -160,6 +172,10 @@ class JobContext:
     # ---- control
     def account(self, role: str | None) -> Account | None:
         return next((a for a in self.accounts if a.role == role), None) if role else None
+
+    @property
+    def paused(self) -> bool:
+        return self._pause.is_set()
 
     def remaining_seconds(self) -> float:
         return self._deadline - time.monotonic()
@@ -240,7 +256,8 @@ class Worker:
 
     def stop(self) -> None:
         """Safe in a signal handler: no new jobs, the current one gets the grace period."""
-        self._stop.set()
+        # In a thread: the signal may have interrupted wait(), which then still holds the event's lock.
+        threading.Thread(target=self._stop.set, daemon=True).start()
         timer = threading.Timer(self.config.shutdown_grace_seconds, self.abort)
         timer.daemon = True
         timer.start()
@@ -255,6 +272,7 @@ class Worker:
         log.info("worker_started", name=self.config.name, operations=[str(o) for o in self.config.operations])
         delay = self.config.poll_seconds
         while not self._stop.is_set():
+            self.config.alive()
             try:
                 busy = self.run_once()
                 delay = self.config.poll_seconds
@@ -285,12 +303,17 @@ class Worker:
         done = threading.Event()
         ctx: JobContext | None = None
         try:
-            with bound, FilteringProxy(job.policy.network) as proxy:
+            with bound, tracing.span("job.run", trace_id=job.trace_id, omniqa_job_id=job.job_id, omniqa_run_id=job.run_id,
+                                     omniqa_operation=str(job.operation), omniqa_attempt=job.attempt,
+                                     omniqa_worker_version=VERSION) as span, \
+                    FilteringProxy(job.policy.network) as proxy:
+                proxy.trace_parent = get_current()
                 result = JobResult(lease_id=leased.lease_id, ok=False, started_at=started, finished_at=started)
                 keeper = None
                 try:
                     ctx = self._current = JobContext(leased, self.api, self.config, workdir, proxy)
-                    keeper = threading.Thread(target=self._keep_alive, args=(leased, ctx, done), daemon=True)
+                    keeper = threading.Thread(target=copy_context().run, args=(self._keep_alive, leased, ctx, done),
+                                              daemon=True)
                     keeper.start()
                     log.info("job_started", operation=str(job.operation), attempt=job.attempt)
                     result.output = HANDLERS[job.operation](ctx)
@@ -321,6 +344,8 @@ class Worker:
                     result.error = ctx.redactor.text(result.error)[:2000] if result.error else None
                     result.output = ctx.redactor.value(result.output)
                     result.usage, result.evidence_ids = ctx.usage, ctx.evidence_ids
+                tracing.annotate(span, omniqa_outcome="lease_lost" if ctx is not None and ctx.lease_lost else
+                                 "ok" if result.ok else str(result.failure_classification or "invalid"))
                 if ctx is not None and ctx.lease_lost:
                     log.warning("lease_lost")
                     return
@@ -339,6 +364,7 @@ class Worker:
         expires = leased.lease_expires_at
         next_beat = 0.0
         while not done.wait(1):
+            self.config.alive()
             if time.monotonic() >= next_beat:
                 next_beat = time.monotonic() + leased.heartbeat_seconds
                 try:

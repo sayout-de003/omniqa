@@ -1,0 +1,7 @@
+# Tests proposed fixes, which means running customer code. Read docs/runbooks/repair-worker.md before you use it.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources: [repair-worker.yaml]
+images:
+  - {name: omniqa/repair-worker, newTag: "0.1.0"}
+  - {name: omniqa/sandbox, newTag: "0.1.0"}

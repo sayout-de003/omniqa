@@ -70,6 +70,71 @@ def parse_jest(data: bytes, suite: Suite) -> None:
     suite.parsed = bool(suite.passed or suite.failed or suite.skipped)
 
 
+def parse_go(data: bytes, suite: Suite) -> None:
+    """`go test -json`: one event per line. A package that does not compile has no test events, only its own failure."""
+    output: dict[str, str] = {}
+    tested: set[str] = set()
+    for line in data[:MAX_REPORT_BYTES].splitlines():
+        try:
+            e = json.loads(line)
+            package, test, action = str(e.get("Package") or e.get("ImportPath") or ""), e.get("Test"), e.get("Action")
+        except (ValueError, AttributeError):
+            continue
+        name = f"{package}::{test}"[:500] if test else package[:500]
+        if action in ("output", "build-output"):
+            if len(output.get(name, "")) < 2000:
+                output[name] = output.get(name, "") + str(e.get("Output", ""))
+        elif test and action in ("pass", "fail", "skip"):
+            tested.add(package)
+            {"pass": suite.passed, "fail": suite.failed, "skip": suite.skipped}[action].add(name)
+        elif action == "fail" and package not in tested:
+            suite.failed.add(name)
+    suite.messages |= {n: output.get(n, "")[:2000] for n in suite.failed}
+    suite.parsed = bool(suite.passed or suite.failed or suite.skipped)
+
+
+def parse_cargo(output: str, suite: Suite) -> None:
+    """The text of `cargo test`. Its JSON report exists only in unstable versions."""
+    where = ""
+    for line in output.splitlines():
+        if m := re.match(r"\s*Running (?:unittests )?(\S+)(?: \(|$)", line) or re.match(r"\s*(Doc-tests \S+)", line):
+            where = m[1]
+        elif m := re.match(r"test (.+?)(?: - should panic)? \.\.\. (ok|FAILED|ignored)\b", line):
+            name = f"{where}::{m[1]}"[:500]
+            {"ok": suite.passed, "FAILED": suite.failed, "ignored": suite.skipped}[m[2]].add(name)
+    for name in suite.failed:
+        test = re.escape(name.split("::", 1)[1])
+        if m := re.search(rf"^---- {test} stdout ----\n([\s\S]*?)(?=\n----|\n\nfailures:|\Z)", output, re.M):
+            suite.messages[name] = m[1].strip()[:2000]
+    suite.parsed = bool(suite.passed or suite.failed or suite.skipped)
+
+
+def parse_trx(data: bytes, suite: Suite) -> None:
+    if len(data) > MAX_REPORT_BYTES or b"<!DOCTYPE" in data or b"<!ENTITY" in data:
+        return
+    try:
+        root = ET.fromstring(data)  # noqa: S314
+    except ET.ParseError:
+        return
+    space = re.match(r"\{[^}]*\}", root.tag)
+    ns = space[0] if space else ""
+    classes = {t.get("id"): m.get("className", "") for t in root.iter(f"{ns}UnitTest") if (m := t.find(f"{ns}TestMethod")) is not None}
+    for r in root.iter(f"{ns}UnitTestResult"):
+        name, owner = r.get("testName", ""), classes.get(r.get("testId"), "")
+        name = (name if not owner or name.startswith(owner) else f"{owner}.{name}")[:500]
+        outcome = r.get("outcome")
+        if outcome == "Passed":
+            suite.passed.add(name)
+        elif outcome in ("NotExecuted", "Inconclusive", "Pending"):
+            suite.skipped.add(name)
+        else:
+            suite.failed.add(name)
+            message = r.find(f"{ns}Output/{ns}ErrorInfo/{ns}Message")
+            suite.messages[name] = (message.text or "" if message is not None else "")[:2000]
+    suite.passed -= suite.failed
+    suite.parsed = bool(suite.passed or suite.failed or suite.skipped)
+
+
 def parse_pytest_text(output: str, suite: Suite) -> None:
     """Fallback when no report file was written: pytest's own -q / -rA lines."""
     for status, name in re.findall(r"^(PASSED|FAILED|ERROR)\s+(\S+)", output, re.M):

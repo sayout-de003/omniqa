@@ -172,6 +172,11 @@ def upload_step(c: ControlInfo, stem: str, *, content: str | None = None) -> Ste
         target=c.target, filename=stem + ext, content=body if content is None else content, mime_type=mime))
 
 
+def accepted(form: FormInfo, severity: S = S.MEDIUM) -> Assertion:
+    """What the scenario typed is valid as far as the form tells, but the application may have rules it does not show."""
+    return check("submit_accepted", "The form is accepted", severity=severity, target=form.submit.target if form.submit else None)
+
+
 def submit(form: FormInfo, *asserts: Assertion, count: int = 1) -> Step:
     if form.submit is None:
         raise ValueError("form has no submit control")

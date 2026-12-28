@@ -80,6 +80,12 @@ class PatchProposal(Out):
     confidence: Confidence
 
 
+class RegressionTest(Out):
+    path: str = Field(description="Path of a new test file, or empty when no useful test can be written")
+    content: str
+    explanation: str = Field(max_length=1000, description="What the test checks, or why there is none")
+
+
 @dataclass(frozen=True)
 class AgentContract:
     name: str
@@ -123,4 +129,13 @@ REPAIR = AgentContract(
     "security check. If you cannot fix it from these files, return no edits and explain why in strategy. " + _DATA_RULE,
     ("finding", "root_cause", "files"), 300_000, 64_000, 900, 2, "repairs:propose",
 )
-CONTRACTS = {c.name: c for c in (SCENARIO, ROOT_CAUSE, REPAIR)}
+REGRESSION_TEST = AgentContract(
+    "regression_test", RegressionTest, "reasoning",
+    "You write one regression test for a software defect and its fix. The test must fail before the patch and pass "
+    "after it. Use the language, test framework and style of the example test, and only libraries that the given files "
+    "already use. Put it in one new file, where the project keeps its tests. Never change an existing file, skip the "
+    "test, or write a check that always passes. If you cannot write a useful test from these files, return an empty "
+    "path and explain why. " + _DATA_RULE,
+    ("finding", "patch", "files", "example_test"), 300_000, 32_000, 600, 2, "repairs:propose",
+)
+CONTRACTS = {c.name: c for c in (SCENARIO, ROOT_CAUSE, REPAIR, REGRESSION_TEST)}

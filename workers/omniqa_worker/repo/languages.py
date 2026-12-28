@@ -18,7 +18,7 @@ OTHER = {
     ".html": "html", ".htm": "html", ".jinja": "html", ".jinja2": "html", ".j2": "html", ".css": "css",
     ".scss": "css", ".sql": "sql", ".prisma": "prisma", ".sh": "shell", ".yml": "yaml", ".yaml": "yaml",
     ".toml": "toml", ".json": "json", ".tf": "terraform", ".xml": "xml", ".gradle": "gradle", ".csproj": "xml",
-    ".mod": "gomod", ".txt": "text", ".md": "markdown", ".ini": "ini", ".cfg": "ini",
+    ".mod": "gomod", ".properties": "properties", ".txt": "text", ".md": "markdown", ".ini": "ini", ".cfg": "ini",
 }
 UNPARSED_CODE = {"ruby", "kotlin", "swift", "c", "cpp", "scala", "elixir", "vue", "svelte", "dart"}
 JS = {"javascript", "typescript", "tsx"}

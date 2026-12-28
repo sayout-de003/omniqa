@@ -5,6 +5,7 @@ import socket
 from urllib.parse import urlsplit
 
 import httpx
+from omniqa_contracts import tracing
 
 from ...core.errors import Invalid
 
@@ -46,16 +47,43 @@ def check_target(url: str) -> str:
     return url
 
 
-def post(url: str, body: bytes, headers: dict[str, str]) -> int:
-    """Connects to the address that was checked, so a second DNS answer cannot redirect us. No redirects."""
+def _pinned(client: httpx.Client, method: str, url: str, headers: dict[str, str], **kw) -> httpx.Request:
+    """Connects to the address that was checked, so a second DNS answer cannot redirect us."""
     u = urlsplit(url)
     port = u.port or 443
     ip = public_address(u.hostname, port)
     host = u.hostname if port == 443 else f"{u.hostname}:{port}"
-    pinned = httpx.URL(url).copy_with(host=ip, port=port)
-    with httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client:
-        request = client.build_request("POST", pinned, content=body, headers=headers | {"Host": host},
-                                       extensions={"sni_hostname": u.hostname})
-        response = client.send(request, stream=True)  # the body is never read
+    return client.build_request(method, httpx.URL(url).copy_with(host=ip, port=port), headers=headers | {"Host": host},
+                                extensions={"sni_hostname": u.hostname}, **kw)
+
+
+def post(url: str, body: bytes, headers: dict[str, str]) -> int:
+    """For notifications. No redirects."""
+    with (httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client,
+          tracing.outgoing("POST", urlsplit(url).hostname or "") as span):
+        response = client.send(_pinned(client, "POST", url, headers, content=body), stream=True)  # the body is never read
         response.close()
+        tracing.finished(span, response.status_code)
         return response.status_code
+
+
+def request(method: str, url: str, *, headers: dict[str, str] | None = None, timeout: float = 20,
+            max_bytes: int = 20 * 1024 * 1024, **kw) -> httpx.Response:
+    """For APIs at an address that a customer gave us, such as their own GitLab. No redirects."""
+    check_target(url)
+    with (httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client,
+          tracing.outgoing(method, urlsplit(url).hostname or "") as span):
+        r = client.send(_pinned(client, method, url, headers or {}, **kw), stream=True)
+        tracing.finished(span, r.status_code)
+        try:
+            body = bytearray()
+            for chunk in r.iter_bytes():
+                body += chunk
+                if len(body) > max_bytes:
+                    raise DeliveryBlocked("The answer is too large.")
+        finally:
+            r.close()
+    # The body is already decoded and complete.
+    kept = [(k, v) for k, v in r.headers.multi_items()
+            if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")]
+    return httpx.Response(r.status_code, headers=kept, content=bytes(body), request=r.request)

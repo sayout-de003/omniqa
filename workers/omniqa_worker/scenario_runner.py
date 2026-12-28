@@ -8,6 +8,7 @@ Result rules:
 
 import re
 import time
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -29,12 +30,25 @@ from .errors import (
     InfrastructureError,
     JobCancelled,
     PolicyBlocked,
+    SignInNotAccepted,
     TestDefect,
     WorkerError,
 )
-from .http_client import HttpClient, HttpLogin, HttpResult, looks_like_attack
+from .http_client import (
+    Auth,
+    HttpClient,
+    HttpLogin,
+    HttpResult,
+    expects_refusal,
+    looks_like_attack,
+    needs_a_token,
+    own_identity,
+    signed_out,
+)
 from .runtime import JobContext, LeaseLost
 
+# When one of these cannot be evaluated, the rest of the scenario has no meaning.
+PRECONDITIONS = {"submit_accepted", "record_found", "record_shows", "record_count"}
 Verdict = tuple[bool | None, str, str]  # passed, expected, actual
 
 
@@ -48,11 +62,12 @@ class ScenarioRunner:
         self.spec: ScenarioSpec = ctx.input.scenario
         self.base_url: str = ctx.input.base_url
         self.execution_id: str = ctx.input.scenario_execution_id
-        self.values = Placeholders(account=ctx.account(self.spec.user_role))
+        self.values = Placeholders(account=ctx.account(self.spec.user_role), data=self.spec.test_data)
         self.http = HttpClient(ctx, self.base_url)
         self.login = HttpLogin(self.http)
         self.role: str | None = None
         self.responses: list[HttpResult] = []  # of the last http_request
+        self.step: Step = self.spec.steps[0]  # the one being performed
         self.result = ScenarioResult(status=Status.PASSED, environment={"worker_version": VERSION})
 
     # ---- engine hooks
@@ -102,7 +117,8 @@ class ScenarioRunner:
             self._cleanup()
         self.finish()
         if r.status == Status.PASSED and any(x.passed is None for x in r.assertions):
-            self._block(F.TEST_DEFECT, "Some checks could not be evaluated")
+            why = next(x for x in r.assertions if x.passed is None)
+            self._block(F.TEST_DEFECT, f"A check could not be evaluated: {why.expected}: {why.actual}")
         r.summary = r.summary or f"{len(r.assertions)} checks passed"
         return r
 
@@ -123,6 +139,7 @@ class ScenarioRunner:
             started = time.monotonic()
             step_result = StepResult(index=i, title=raw.title, status=Status.PASSED)
             self.result.steps.append(step_result)
+            self.step = raw
             try:
                 self.perform(self.values.model(raw.do))
             except (JobCancelled, LeaseLost, InfrastructureError):
@@ -133,11 +150,17 @@ class ScenarioRunner:
                 if not raw.optional:
                     self._block(e.classification, f"Step {i + 1} ({raw.title}): {e}")
                     halted = True
+                if isinstance(e, SignInNotAccepted):
+                    self.result.assertions += [AssertionResult(
+                        step_index=i, assertion=a, passed=None, expected=a.description or a.kind,
+                        actual=f"not evaluated: {e}") for a in raw.assertions]
             if step_result.status == Status.PASSED:
                 for a in raw.assertions:
                     outcome = self._assert(i, a)
                     if outcome.passed is False:
                         step_result.status = Status.FAILED
+                    elif outcome.passed is None and a.kind in PRECONDITIONS and step_result.status == Status.PASSED:
+                        step_result.status, step_result.error = Status.BLOCKED, outcome.actual[:1000]
                 if step_result.status == Status.FAILED:
                     halted = True
                     self.result.status = Status.FAILED
@@ -145,6 +168,9 @@ class ScenarioRunner:
                     bad = next(x for x in self.result.assertions if x.step_index == i and x.passed is False)
                     self.result.summary = (f"Step {i + 1} ({raw.title}): expected {bad.expected}, "
                                            f"but got {bad.actual}")[:500]
+                elif step_result.status == Status.BLOCKED:
+                    halted = True
+                    self._block(F.TEST_DEFECT, f"Step {i + 1} ({raw.title}) could not be evaluated: {step_result.error}")
             step_result.duration_ms = round((time.monotonic() - started) * 1000, 1)
             step_result.url = self.current_url()
             self.after_step(i, raw, step_result)
@@ -167,6 +193,7 @@ class ScenarioRunner:
         self.result.cleanup_ok = True
         for step in self.spec.cleanup:
             self.ctx.check_cancelled()
+            self.step = step
             try:
                 self.perform(self.values.model(step.do))
             except (JobCancelled, LeaseLost):
@@ -177,6 +204,19 @@ class ScenarioRunner:
                     self.ctx.event("cleanup.failed", f"{step.title}: {e}")
 
     # ---- shared actions and checks
+    def send_as(self, action: HttpRequest, role: str | None, page: Callable[[], Auth] | None = None) -> list[HttpResult]:
+        """An application that answers a signed-in role as a stranger did not accept the sign-in, so nothing was tested.
+        It is a result only if the step expects it, or if the same sign-in was accepted earlier in this job."""
+        expected = expects_refusal(self.step.assertions)
+        results = self.login.send(action, role, page, expected)
+        # An API that wants a token refuses everyone who comes with cookies. That must not pass as "access denied".
+        unproven = "Authorization" not in self.login.last_auth.headers and all(map(needs_a_token, results))
+        if (role and all(map(signed_out, results)) and not own_identity(action)
+                and (unproven or not expects_refusal(self.step.assertions, max(results[0].status, 300)))
+                and not self.login.demonstrated(role)):
+            raise SignInNotAccepted(f"The API did not accept the sign-in as {role}")
+        return results
+
     def extract(self, a: Extract, text: str | None = None) -> None:
         if a.source == "url":
             value: Any = self.current_url() or (self.responses[-1].url if self.responses else MISSING)
@@ -245,6 +285,23 @@ def regex_found(pattern: str, text: str) -> bool:
         return re.search(pattern, text) is not None
     except re.error as e:
         raise TestDefect(f"Invalid pattern: {e}") from None
+
+
+_MOBILE_STEPS = {"swipe", "device", "open_link"}
+_NATIVE = {"launch_app", "app_running"}
+
+
+def unsupported_step(action: str, engine: str) -> TestDefect:
+    if action in _MOBILE_STEPS:
+        return TestDefect(f"The step {action!r} works only on a phone or tablet. Set the scenario's adapter to android or ios")
+    if action in _NATIVE:
+        return TestDefect(f"The step {action!r} works only for desktop and mobile apps, not in the {engine} engine")
+    return TestDefect(f"The {engine} engine cannot perform the step {action!r}")
+
+
+def unsupported_check(kind: str, engine: str) -> TestDefect:
+    where = "only for desktop and mobile apps" if kind in _NATIVE else f"not in the {engine} engine"
+    return TestDefect(f"The check {kind!r} works {where}")
 
 
 def unreachable(message: str) -> EnvironmentFailure:

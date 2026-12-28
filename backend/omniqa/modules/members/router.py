@@ -13,8 +13,8 @@ from ...core.errors import Conflict, Forbidden, Invalid, NotFound
 from ...core.pagination import Page, PageOut, paginate
 from ...core.permissions import PERMISSIONS
 from ...core.tenancy import system_session
-from ...db.models import AuditEvent, Invitation, Membership, Organization, Role, User, now
-from ..auth.router import CurrentUser
+from ...db.models import AuditEvent, Invitation, Membership, Organization, Role, SsoConnection, User, now
+from ..auth.router import AccountUser, CurrentUser
 from ..notifications.email import email_configured, send_email
 from . import service
 
@@ -110,6 +110,7 @@ def change_role(organization_id: str, member_id: str, body: MemberPatch,
     new = service.assignable_role(ctx, body.role_id)
     if new.id == old.id:
         return
+    ctx.need_step_up()
     if new.key != "owner":
         service.protect_last_owner(ctx.db, ctx.org_id, membership)
     membership.role_id = new.id
@@ -204,7 +205,7 @@ def preview_invitation(body: InvitationToken):
 
 
 @router.post("/auth/invitations/accept", response_model=AcceptOut)
-def accept_invitation(body: InvitationToken, user: CurrentUser):
+def accept_invitation(body: InvitationToken, user: AccountUser):
     with system_session() as db:
         inv, org, role = _open_invitation(db, body.token, lock=True)
         if inv.email != user.email:
@@ -270,5 +271,7 @@ def delete_role(organization_id: str, role_id: str, ctx: Annotated[Ctx, Depends(
     service.require_covers(ctx, role.permissions)
     if ctx.db.scalar(select(Membership.id).where(Membership.role_id == role.id).limit(1)):
         raise Conflict("Members still have this role. Give them another one first.")
+    if ctx.db.scalar(select(SsoConnection.id).where(SsoConnection.default_role_id == role.id).limit(1)):
+        raise Conflict("New members from single sign-on get this role. Choose another one there first.")
     ctx.audit("role.deleted", "role", role.id, key=role.key)
     ctx.db.delete(role)

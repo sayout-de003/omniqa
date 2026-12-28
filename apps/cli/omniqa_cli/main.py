@@ -118,21 +118,23 @@ def run(
 @app.command()
 def report(
     run_id: Annotated[str, typer.Argument()],
-    format: Annotated[str, typer.Option(help="json, html, csv, junit or sarif")] = "json",
+    format: Annotated[str, typer.Option(help="json, html, csv, junit, sarif or pdf")] = "json",
     output: Annotated[Path | None, typer.Option(help="File to write; standard output if absent")] = None,
     gate: Annotated[bool, typer.Option(help="Exit with 1 when the quality gate failed")] = True,
     api_url: ApiUrl = DEFAULT_URL,
 ) -> None:
     """Download the report of a run."""
     api = Api(api_url)
-    body = api.call("GET", f"/test-runs/{run_id}/report", params={"format": format}).text
+    if format == "pdf" and output is None:
+        raise stop("Choose a file for a PDF with --output.")
+    body = api.call("GET", f"/test-runs/{run_id}/report", params={"format": format}).content
     current = api.call("GET", f"/test-runs/{run_id}").json()
     if output:
-        output.write_text(body, encoding="utf-8")
+        output.write_bytes(body)
         typer.echo(f"Saved {output}")
         show(current)
     else:
-        typer.echo(body)
+        typer.echo(body.decode("utf-8"))
     if gate:
         raise typer.Exit(verdict(current))
 
@@ -141,7 +143,9 @@ def report(
 def agent(
     path: Annotated[list[Path] | None, typer.Option(exists=True, file_okay=False, help="Folder OmniQA may read, repeatable")] = None,
     desktop: Annotated[bool, typer.Option(help="Allow tests that control desktop apps on this computer")] = False,
+    mobile: Annotated[bool, typer.Option(help="Allow tests on Android devices and iOS simulators of this computer")] = False,
     repair: Annotated[bool, typer.Option(help="Allow proposed fixes to be tested here in Docker")] = False,
+    database: Annotated[bool, typer.Option(help="Allow read-only checks of databases this computer can reach")] = False,
     name: Annotated[str | None, typer.Option(help="Name shown in OmniQA")] = None,
     browser: Annotated[str, typer.Option(help="chromium, firefox or webkit")] = "chromium",
     api_url: ApiUrl = DEFAULT_URL,
@@ -154,11 +158,15 @@ def agent(
     from omniqa_worker.runtime import Worker
 
     token = os.environ.get("OMNIQA_AGENT_TOKEN") or typer.prompt("Agent token", hide_input=True)
-    operations = [*CLOUD_OPERATIONS, Operation.REPOSITORY_ANALYZE]
+    operations = [*CLOUD_OPERATIONS, Operation.REPOSITORY_ANALYZE, Operation.SECURITY_SCAN, Operation.PERFORMANCE_LOAD]
     if desktop:
         operations.append(Operation.DESKTOP_EXECUTE_SCENARIO)
+    if mobile:
+        operations += [Operation.MOBILE_EXECUTE_SCENARIO, Operation.MOBILE_DISCOVER]
     if repair:
         operations.append(Operation.REPAIR_VERIFY)
+    if database:
+        operations.append(Operation.DATABASE_CHECK)
     options = {"name": name} if name else {}
     worker = Worker(WorkerConfig(api_url=api_url, token=token, operations=operations, local_paths=path or [],
                                  browser=browser, **options))

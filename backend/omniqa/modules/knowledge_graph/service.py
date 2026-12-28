@@ -4,6 +4,7 @@ runtime observation is never confused with something inferred from source."""
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from omniqa_contracts.discovery import AnalysisBundle, DiscoveryBundle
 from omniqa_contracts.enums import Confidence as C
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from ...core.errors import NotFound
 from ...db.models import EvidenceAsset, GraphEdge, GraphNode, Repository, RepositorySnapshot, TestRun
+from . import capabilities
 from .paths import area, endpoint_key, match
 
 _STATUS = [V.NEEDS_VALIDATION, V.INFERRED, V.OBSERVED, V.VERIFIED]
@@ -98,6 +100,20 @@ def _features(g: Graph) -> Any:
     return FeatureInventory(g)
 
 
+def record_endpoints(db: Session, org_id: str, project_id: str, keys: set[str]) -> None:
+    """Endpoints that a person's file names, as `GET /items/{}`. Nobody saw them work yet."""
+    g = Graph(db, org_id, project_id)
+    inv = _features(g)
+    how = (Src.USER, C.MEDIUM, V.NEEDS_VALIDATION)
+    for key in sorted(keys):
+        method, path = key.split(" ", 1)
+        offer = capabilities.of_endpoint(method, path)
+        owner = inv.capability(offer, source=Src.USER, roles=[]) if offer else inv.observe(*area(path), source=Src.USER, roles=[])
+        g.edge(owner, g.node("endpoint", key, key, *how), "includes", *how)
+    g.link_endpoints()
+    db.flush()
+
+
 def ingest_discovery(db: Session, run_id: str, bundle: DiscoveryBundle) -> None:
     run = db.get(TestRun, run_id)
     if run is None:
@@ -111,6 +127,12 @@ def ingest_discovery(db: Session, run_id: str, bundle: DiscoveryBundle) -> None:
     inv = _features(g)
 
     pages: dict[str, GraphNode] = {}
+    shown_in = defaultdict(set)
+    for p in bundle.pages:
+        for c in p.controls:
+            if c.kind != "link":
+                shown_in[c.kind, c.name].add(area(p.route)[0])
+    everywhere = {k for k, areas in shown_in.items() if len(areas) > 2}  # a header button belongs to no single area
     for p in bundle.pages:
         node = pages[p.key] = g.node(
             "page", p.key, p.title or p.heading or p.route, *seen, route=p.route, url=p.url, heading=p.heading,
@@ -124,8 +146,12 @@ def ingest_discovery(db: Session, run_id: str, bundle: DiscoveryBundle) -> None:
             fn = g.node("form", f"{p.key}#{form.key}", form.name or f"{form.purpose} form", *seen, purpose=form.purpose,
                         fields=[c.field_name or c.name for c in form.fields])
             g.edge(node, fn, "has_form", *seen)
-            if form.purpose in ("login", "register", "reset"):
-                g.edge(inv.observe(*area("/" + form.purpose), source=Src.UI, roles=p.roles), fn, "includes", *seen)
+            if offer := capabilities.of_form(form, p.route):
+                g.edge(inv.capability(offer, source=Src.UI, roles=p.roles), fn, "includes", *seen)
+        offers = {capabilities.of_endpoint("GET", p.route)} | {
+            capabilities.of_control(c, p.route) for c in p.controls if (c.kind, c.name) not in everywhere}
+        for offer in sorted(filter(None, offers)):
+            g.edge(inv.capability(offer, source=Src.UI, roles=p.roles), node, "includes", *seen)
     for t in bundle.transitions:
         if t.from_key in pages and t.to_key in pages:
             g.edge(pages[t.from_key], pages[t.to_key], "navigates_to", *seen)
@@ -139,6 +165,8 @@ def ingest_discovery(db: Session, run_id: str, bundle: DiscoveryBundle) -> None:
             g.edge(pages[r.page_key], e, "calls", Src.API, C.HIGH, V.OBSERVED)
         if r.resource_type in ("xhr", "fetch"):
             g.edge(inv.observe(*area(r.route), source=Src.API, roles=[r.role]), e, "includes", Src.API, C.HIGH, V.OBSERVED)
+        if (offer := capabilities.of_endpoint(r.method, r.route)) and (r.status or 0) not in (404, 405):
+            g.edge(inv.capability(offer, source=Src.API, roles=[r.role]), e, "includes", Src.API, C.HIGH, V.OBSERVED)
 
     for path, item in ((bundle.openapi or {}).get("paths") or {}).items():
         for method in item if isinstance(item, dict) else ():
@@ -147,6 +175,23 @@ def ingest_discovery(db: Session, run_id: str, bundle: DiscoveryBundle) -> None:
             e = g.node("endpoint", endpoint_key(method, path), endpoint_key(method, path), Src.SPEC, C.MEDIUM,
                        V.NEEDS_VALIDATION, spec_path=path)
             g.edge(inv.observe(*area(path), source=Src.SPEC, roles=[]), e, "includes", Src.SPEC, C.MEDIUM, V.INFERRED)
+            if offer := capabilities.of_endpoint(method, path):
+                g.edge(inv.capability(offer, source=Src.SPEC, roles=[]), e, "includes", Src.SPEC, C.MEDIUM, V.INFERRED)
+
+    if bundle.graphql_url:
+        path = urlsplit(bundle.graphql_url).path
+        key, how = endpoint_key("POST", path), (Src.API, C.HIGH, V.OBSERVED)
+        endpoint, home = g.node("endpoint", key, key, *how, observed=True), inv.observe("area.graphql", "GraphQL", source=Src.API, roles=[])
+        g.edge(home, endpoint, "includes", *how)
+        from ..scenarios.graphql import Schema
+
+        for kind, op in Schema(bundle.graphql or {}).operations():
+            n = g.node("graphql_operation", f"{kind} {op['name']}", op["name"], Src.SPEC, C.HIGH, V.NEEDS_VALIDATION,
+                       operation=kind, arguments=[a["name"] for a in op.get("args") or []])
+            offer = capabilities.of_graphql(kind, op["name"])
+            owner = inv.capability(offer, source=Src.SPEC, roles=[]) if offer else home
+            g.edge(owner, n, "includes", Src.SPEC, C.HIGH, V.INFERRED)
+            g.edge(n, endpoint, "served_by", Src.SPEC, C.HIGH, V.INFERRED)
 
     g.link_endpoints()
     run.summary = {**run.summary, "discovery": {
@@ -216,6 +261,8 @@ def ingest_analysis(db: Session, run_id: str | None, snapshot_id: str, bundle: A
                                           line=r.ref.line_start, framework=r.framework, handler=r.handler)
             n.data = {**n.data, "auth": r.auth}  # an empty list is information here
         g.edge(f, n, "includes", *inferred)
+        if offer := capabilities.of_endpoint("GET" if r.kind == "frontend" else r.method or "GET", r.path):
+            g.edge(inv.capability(offer, source=Src.SOURCE, roles=[]), n, "includes", *inferred)
         if r.handler in symbols:
             h = symbol_node(r.handler, "handler")
             g.edge(n, h, "handled_by", *inferred)
@@ -225,9 +272,11 @@ def ingest_analysis(db: Session, run_id: str | None, snapshot_id: str, bundle: A
         n = g.node("test", f"{t.ref.path}::{t.name}", t.name, *inferred, path=t.ref.path, line=t.ref.line_start, test_kind=t.kind)
         for c in t.covers:
             targets = [g.nodes[k, c] for k in ("handler", "symbol") if (k, c) in g.nodes]
-            if not targets and c.startswith("/"):
-                found = match(c, [k.split(" ", 1)[1] for k in route_nodes])
-                targets = [x for k, x in route_nodes.items() if found and k.split(" ", 1)[1] == found[0]]
+            verb, _, path = c.rpartition(" ")
+            if not targets and path.startswith("/"):
+                found = match(path, [k.split(" ", 1)[1] for k in route_nodes])
+                targets = [x for k, x in route_nodes.items() if found and k.split(" ", 1)[1] == found[0]
+                           and (not verb or k.split(" ", 1)[0] in (verb, "ANY"))]
             for x in targets:
                 g.edge(n, x, "covers", *inferred)
 

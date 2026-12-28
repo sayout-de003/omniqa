@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from ...core.context import Ctx, require
 from ...db.models import Project, UsageEvent
 from . import service
+from .estimate import Estimate, estimate
 from .plans import METERS, PLANS
 
 router = APIRouter(prefix="/usage")
@@ -60,6 +61,14 @@ def project_usage(project_id: str, ctx: Annotated[Ctx, Depends(require("projects
     left = service.remaining_budget(ctx.db, organization_id=ctx.org_id, project_id=project.id)
     return [MeterOut(meter=m, used=used[m], limit=project.budgets.get(f"monthly_{m}"), remaining=left[m])
             for m in METERS]
+
+
+@router.get("/projects/{project_id}/estimate", response_model=Estimate)
+def estimate_run(project_id: str, ctx: Annotated[Ctx, Depends(require("projects:read"))],
+                 kind: Literal["full", "discovery", "regression", "targeted", "checks"] = "full"):
+    """Show it before a person starts a run. Starting a run applies the same check."""
+    project = ctx.get(Project, project_id)
+    return estimate(ctx.db, organization_id=ctx.org_id, project_id=project.id, kind=kind)
 
 
 @router.get("/daily", response_model=list[DailyOut])

@@ -3,10 +3,12 @@
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
 import structlog
+from omniqa_contracts import tracing
 from omniqa_contracts.enums import (
     TERMINAL_JOB,
     Autonomy,
@@ -34,9 +36,10 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from ...core import metrics
 from ...core.config import get_settings
 from ...core.crypto import decrypt, encrypt, hash_token, same
-from ...core.errors import AppError, Conflict, Invalid, NotFound, Unauthenticated
+from ...core.errors import AppError, Conflict, Forbidden, Invalid, NotFound, Unauthenticated
 from ...core.ids import new_id
 from ...core.tenancy import system_session, tenant_session
 from ...db import models as m
@@ -46,11 +49,15 @@ log = structlog.get_logger()
 
 LEASE_SECONDS = 45
 HEARTBEAT_SECONDS = 5
-REPAIR_SECONDS = 1500
+REPAIR_SECONDS = 2400
+MOBILE_SECONDS = 1200  # a cold emulator or simulator needs minutes before the first step
+LOAD_MARGIN = 120  # seconds to sign in, finish open requests and upload
 QUEUE_PATIENCE = timedelta(minutes=30)
-METERS = {"browser_seconds", "desktop_seconds", "api_requests", "analysis_seconds", "sandbox_seconds", "video_seconds"}
+METERS = {"browser_seconds", "desktop_seconds", "api_requests", "load_requests", "analysis_seconds", "sandbox_seconds", "video_seconds",
+          "mobile_seconds"}
 SCENARIO_OPERATIONS = {
     Operation.BROWSER_EXECUTE_SCENARIO, Operation.API_EXECUTE_SCENARIO, Operation.DESKTOP_EXECUTE_SCENARIO,
+    Operation.MOBILE_EXECUTE_SCENARIO,
 }
 
 
@@ -91,10 +98,18 @@ def _policy(project: m.Project, env: m.Environment | None, run: m.TestRun | None
     source: RepositorySource | None = getattr(input, "source", None)
     if source and source.clone_url:
         hosts += _host(source.clone_url)
+    if operation == Operation.SECURITY_SCAN and "dependencies" in input.checks:
+        from ..checks.service import OSV_HOST
+
+        hosts.append(OSV_HOST)
     limits = {**project.budgets, **((run.config if run else None) or {}).get("budget", {})}
     budget = Budget.model_validate({k: v for k, v in limits.items() if k in Budget.model_fields and v is not None})
-    if operation == Operation.REPAIR_VERIFY:  # installs dependencies, then runs the test suite twice
+    if operation == Operation.REPAIR_VERIFY:  # installs dependencies, then runs the tests and the scenario twice
         budget.timeout_seconds = max(budget.timeout_seconds, REPAIR_SECONDS)
+    if operation in (Operation.MOBILE_EXECUTE_SCENARIO, Operation.MOBILE_DISCOVER):
+        budget.timeout_seconds = max(budget.timeout_seconds, MOBILE_SECONDS)
+    if operation == Operation.PERFORMANCE_LOAD:
+        budget.timeout_seconds = input.seconds + LOAD_MARGIN
     return JobPolicy(
         policy_id=env.id if env else None, autonomy=Autonomy(project.autonomy), allow_destructive=destructive,
         allow_security_active=active, allowed_apps=list(env.allowed_apps) if env else [],
@@ -120,6 +135,11 @@ def enqueue(db: Session, *, organization_id: str, project_id: str, run_id: str |
     env = _own(db, m.Environment, environment_id, organization_id) if environment_id else None
     run = _own(db, m.TestRun, run_id, organization_id) if run_id else None
     agent_id = agent_id or (env.agent_id if env else None)
+    if run and run.config.get("untrusted") and (account_roles or getattr(input, "source", None)):
+        raise Forbidden("Runs for pull requests from forks get no test accounts and no source code.", code="untrusted_run")
+    policy = _policy(project, env, run, agent_id, operation, input)
+    if operation == Operation.PERFORMANCE_LOAD:
+        _allow_load(db, policy, env, run, input.base_url)
 
     job_id = new_id("job")
     data = input.model_dump(mode="json")
@@ -133,7 +153,7 @@ def enqueue(db: Session, *, organization_id: str, project_id: str, run_id: str |
         job_id=job_id, idempotency_key=idempotency_key, organization_id=organization_id, project_id=project_id,
         run_id=run_id, environment_id=environment_id,
         application_version=application_version or (run.application_version if run else None),
-        operation=operation, input=data, policy=_policy(project, env, run, agent_id, operation, input),
+        operation=operation, input=data, policy=policy,
         trace_id=run.trace_id if run else new_id("tr"),
     )
     job = m.TestJob(
@@ -144,6 +164,20 @@ def enqueue(db: Session, *, organization_id: str, project_id: str, run_id: str |
     db.add(job)
     db.flush()
     return job
+
+
+def _allow_load(db: Session, policy: JobPolicy, env: m.Environment | None, run: m.TestRun | None, base_url: str) -> None:
+    """Raises Forbidden without a valid approval. The proxy gets a little headroom, so that the load generator's own,
+    exact limit is the one that shapes the traffic."""
+    from ..checks.service import load_limits
+    from ..usage.service import remaining_budget
+
+    limits = load_limits(db, env, run, base_url)
+    left = remaining_budget(db, organization_id=env.organization_id, project_id=env.project_id)["load_requests"]
+    most = limits.max_requests_per_second * limits.max_seconds
+    policy.load = limits
+    policy.network.max_requests = max(1, int(most if left is None else min(most, left)))
+    policy.network.requests_per_second = limits.max_requests_per_second * 1.2 + 5
 
 
 def _own(db: Session, model: type, id_: str, org_id: str) -> Any:
@@ -157,13 +191,16 @@ def _own(db: Session, model: type, id_: str, org_id: str) -> Any:
 @dataclass(frozen=True)
 class WorkerIdentity:
     agent_id: str | None = None  # None = cloud pool
-    organization_id: str | None = None
+    organization_id: str | None = None  # without an agent: the pool of this organisation only
 
 
 def authenticate_worker(token: str) -> WorkerIdentity:
     cloud = get_settings().cloud_worker_key.get_secret_value()
     if cloud and same(token, cloud):
         return WorkerIdentity()
+    for org_id, key in get_settings().dedicated_workers().items():
+        if same(token, key):
+            return WorkerIdentity(organization_id=org_id)
     with system_session() as db:
         agent = db.scalar(select(m.WorkerAgent).where(m.WorkerAgent.token_hash == hash_token(token)))
         if not agent or agent.revoked_at:
@@ -201,6 +238,8 @@ def _claim(worker: WorkerIdentity, req: LeaseRequest) -> tuple[str, str, str] | 
     )
     if worker.organization_id:
         stmt = stmt.where(m.TestJob.organization_id == worker.organization_id)
+    elif dedicated := get_settings().dedicated_workers():  # their jobs wait for their own workers
+        stmt = stmt.where(m.TestJob.organization_id.not_in(dedicated))
     with system_session() as db:
         job = db.scalar(stmt)
         if job is None:
@@ -210,6 +249,8 @@ def _claim(worker: WorkerIdentity, req: LeaseRequest) -> tuple[str, str, str] | 
         job.lease_id = new_id("lease")
         job.lease_expires_at = now + timedelta(seconds=LEASE_SECONDS)
         job.worker_name = req.worker_name[:120]
+        waited = metrics.DISPATCH.labels(job.operation, "agent" if job.agent_id else "cloud")
+        metrics.after_commit(db, partial(waited.observe, max(0.0, (now - job.available_at).total_seconds())))
         return job.organization_id, job.id, job.lease_id
 
 
@@ -224,12 +265,25 @@ def _prepare(org_id: str, job_id: str, lease_id: str) -> LeasedJob | None:
                 from ..environments.service import resolve_accounts
 
                 accounts = resolve_accounts(db, job.environment_id, list(job.account_roles))
+            if job.operation == Operation.PERFORMANCE_LOAD:  # the approval may have ended while the job was queued
+                _allow_load(db, envelope.policy, _own(db, m.Environment, job.environment_id, org_id),
+                            _own(db, m.TestRun, job.run_id, org_id) if job.run_id else None, envelope.input["base_url"])
+            from ..checks.service import job_secrets
+
+            run = db.get(m.TestRun, job.run_id) if job.run_id else None
+            # A pull request from a fork must not reach any credential, whatever queued the job.
+            secrets = {} if run and run.config.get("untrusted") else job_secrets(db, job)
             db.execute(update(m.ScenarioExecution).where(m.ScenarioExecution.job_id == job.id)
                        .values(status="running", started_at=m.now()))
             token = issue(org_id=org_id, project_id=job.project_id, run_id=job.run_id, job_id=job.id, lease_id=lease_id,
                           timeout_seconds=envelope.policy.budget.timeout_seconds)
+            with tracing.span("job.dispatch", trace_id=envelope.trace_id, omniqa_job_id=job.id, omniqa_run_id=job.run_id,
+                              start_time=int(job.available_at.timestamp() * 1e9), omniqa_operation=job.operation,
+                              omniqa_attempt=job.attempt):
+                pass  # covers the wait in the queue
             return LeasedJob(job=envelope, lease_id=lease_id, lease_expires_at=job.lease_expires_at,
-                             heartbeat_seconds=HEARTBEAT_SECONDS, execution_token=token, accounts=accounts)
+                             heartbeat_seconds=1 if job.operation == Operation.PERFORMANCE_LOAD else HEARTBEAT_SECONDS,
+                             execution_token=token, accounts=accounts, secrets=secrets)
     except Exception as e:
         log.error("job_prepare_failed", job_id=job_id, error_type=type(e).__name__)
         # Only our own errors have messages written for users; others could carry a secret.
@@ -323,9 +377,13 @@ def _checked(db: Session, job: m.TestJob, r: JobResult) -> JobResult:
                 raise ValueError("reported a pass that its assertions do not support")
         elif job.operation == Operation.REPAIR_VERIFY:
             RepairVerifyResult.model_validate(r.output)
-        elif job.operation in (Operation.BROWSER_DISCOVER, Operation.REPOSITORY_ANALYZE):
+        elif job.operation in (Operation.BROWSER_DISCOVER, Operation.MOBILE_DISCOVER, Operation.REPOSITORY_ANALYZE):
             if r.output.get("bundle_evidence_id") not in own:
                 raise ValueError("did not upload its bundle")
+        elif job.operation in (Operation.DATABASE_CHECK, Operation.PERFORMANCE_LOAD, Operation.SECURITY_SCAN):
+            from ..checks.service import checked_output
+
+            checked_output(r.output)
     except (ValidationError, ValueError) as e:
         log.warning("worker_output_rejected", job_id=job.id, error=str(e)[:500])
         reason = "had an invalid format" if isinstance(e, ValidationError) else str(e)
@@ -351,6 +409,7 @@ def _finish(db: Session, job: m.TestJob, r: JobResult) -> None:
     job.result = r.model_dump(mode="json")
     job.finished_at = m.now()
     job.lease_expires_at = None
+    metrics.after_commit(db, metrics.JOBS.labels(job.operation, str(job.status)).inc)
     _apply(db, job, r)
     from ..test_runs.service import emit
 
@@ -426,6 +485,7 @@ def reap(db: Session, jobs: list[m.TestJob], now: datetime | None = None) -> Non
     now = now or m.now()
     for job in jobs:
         if job.status == JobStatus.LEASED and job.lease_expires_at and job.lease_expires_at < now:
+            metrics.after_commit(db, metrics.LEASE_EXPIRED.labels(job.operation).inc)
             _finish(db, job, _lost(job, now, "The worker stopped responding.", retryable=True))
         elif job.status == JobStatus.QUEUED and job.available_at + QUEUE_PATIENCE < now:
             where = "the local agent" if job.agent_id else "a worker"
@@ -467,6 +527,7 @@ def cancel_for_run(db: Session, run_id: str) -> int:
     for job in jobs:
         job.status = JobStatus.CANCELLED
         job.finished_at = m.now()
+        metrics.after_commit(db, metrics.JOBS.labels(job.operation, "cancelled").inc)
     db.execute(update(m.ScenarioExecution).where(
         m.ScenarioExecution.run_id == run_id, m.ScenarioExecution.status.in_(["queued", "running"]),
     ).values(status=ExecutionResultStatus.CANCELLED, failure_classification=FailureClassification.CANCELLED,

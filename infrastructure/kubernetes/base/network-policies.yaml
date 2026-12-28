@@ -65,7 +65,39 @@ spec:
   policyTypes: [Egress]
   egress:
     - to: [{ipBlock: {cidr: 0.0.0.0/0, except: [169.254.0.0/16]}}]
-      ports: [{port: 5432}, {port: 6379}, {port: 7233}, {port: 443}, {port: 587}]
+      ports: [{port: 5432}, {port: 6379}, {port: 7233}, {port: 443}, {port: 465}, {port: 587}, {port: 8443}]
+---
+# Prometheus. Label its namespace: kubectl label namespace monitoring omniqa/monitoring=true
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: metrics-ingress, namespace: omniqa}
+spec:
+  podSelector: {matchLabels: {omniqa/data-access: "true"}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {omniqa/monitoring: "true"}}}]
+      ports: [{port: 9464}]
+---
+# Traces to a collector in the same kind of namespace
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: traces-egress, namespace: omniqa}
+spec:
+  podSelector: {matchLabels: {omniqa/data-access: "true"}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {omniqa/monitoring: "true"}}}]
+      ports: [{port: 4318}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: traces-egress, namespace: omniqa-workers}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {omniqa/monitoring: "true"}}}]
+      ports: [{port: 4318}]
 ---
 # Test traffic goes to public addresses only. This backs up the filtering proxy inside the worker.
 apiVersion: networking.k8s.io/v1

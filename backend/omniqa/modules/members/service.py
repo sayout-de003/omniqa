@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from ...core.context import Ctx
 from ...core.errors import Conflict, Forbidden, Invalid, NotFound
 from ...core.permissions import PERMISSIONS
-from ...db.models import ApiKey, Membership, Role, now
+from ...db.models import ApiKey, Membership, Role, User, UserSession, VerifiedDomain, now
 
 
 def require_covers(ctx: Ctx, permissions: Iterable[str]) -> None:
@@ -52,9 +52,37 @@ def protect_last_owner(db: Session, org_id: str, membership: Membership) -> None
 
 
 def remove(ctx: Ctx, membership: Membership) -> None:
-    protect_last_owner(ctx.db, ctx.org_id, membership)
+    remove_membership(ctx.db, membership)
+
+
+def remove_membership(db: Session, membership: Membership) -> None:
+    """Access ends with this transaction: every request checks the membership again, for sessions and API keys alike."""
+    protect_last_owner(db, membership.organization_id, membership)
     # Otherwise their keys would work again if they were ever invited back.
-    ctx.db.execute(update(ApiKey).where(
-        ApiKey.organization_id == ctx.org_id, ApiKey.created_by == membership.user_id, ApiKey.revoked_at.is_(None),
-    ).values(revoked_at=now()))
-    ctx.db.delete(membership)
+    db.execute(update(ApiKey).where(
+        ApiKey.organization_id == membership.organization_id, ApiKey.created_by == membership.user_id,
+        ApiKey.revoked_at.is_(None)).values(revoked_at=now()))
+    db.delete(membership)
+
+
+def holds_domain(db: Session, org_id: str, email: str) -> bool:
+    """Did this organisation prove that it owns the mailbox's domain?"""
+    return bool(db.scalar(select(VerifiedDomain.id).where(
+        VerifiedDomain.organization_id == org_id, VerifiedDomain.domain == email.rpartition("@")[2].lower(),
+        VerifiedDomain.verified_at.is_not(None))))
+
+
+def controls_account(db: Session, org_id: str, user: User) -> bool:
+    """May this organisation act on the whole account? Not when the account also opens another organisation, unless the
+    mailbox is this organisation's. Needs a system session."""
+    elsewhere = db.scalar(select(Membership.id).where(
+        Membership.user_id == user.id, Membership.organization_id != org_id).limit(1))
+    return not elsewhere or holds_domain(db, org_id, user.email)
+
+
+def end_sessions(db: Session, org_id: str, user: User) -> None:
+    """Needs a system session."""
+    q = update(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
+    if not controls_account(db, org_id, user):
+        q = q.where(UserSession.limited_to_org_id == org_id)
+    db.execute(q.values(revoked_at=now()))

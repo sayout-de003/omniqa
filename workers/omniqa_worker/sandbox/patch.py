@@ -60,11 +60,16 @@ def apply_patch(root: Path, patch: str) -> list[str]:
     return paths
 
 
-_TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|e2e)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$|(^|/)conftest\.py$")
-_SKIP = re.compile(r"@(pytest\.mark\.(skip|xfail)|unittest\.skip)|\bpytest\.(skip|xfail)\(|\b(it|test|describe)\.(skip|todo)\b|\bx(it|describe)\(|@(Disabled|Ignore)\b|t\.Skip\(")
-_ASSERT = re.compile(r"\bassert\b|\bexpect\s*\(|\.assert\w+\(|\bself\.assert\w+\(")
-_SWALLOW = re.compile(r"except(\s+(Base)?Exception)?(\s+as\s+\w+)?:\s*(pass)?\s*$|catch\s*(\(\w*\))?\s*\{\s*\}")
-_DISABLED = re.compile(r"#\s*(noqa|type:\s*ignore|nosec)|eslint-disable|@ts-(ignore|nocheck|expect-error)")
+_TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|e2e)/|(^|/)[\w.]*Tests?/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$|(^|/)conftest\.py$"
+                        r"|Tests?(Case)?\.(java|kt|cs|php)$|IT\.java$")
+_SKIP = re.compile(r"@(pytest\.mark\.(skip|xfail)|unittest\.skip)|\bpytest\.(skip|xfail)\(|\b(it|test|describe)\.(skip|todo)\b|\bx(it|describe)\(|@(Disabled|Ignore)\b"
+                   r"|\bt\.Skip(f|Now)?\(|\[(Fact|Theory)\s*\(.*Skip\s*=|\[Ignore\b|markTest(Skipped|Incomplete)|#\[\s*ignore|->\s*(skip|todo)\s*\(")
+_ASSERT = re.compile(r"\bassert\b|\bexpect\s*\(|\.assert\w+\(|\bself\.assert\w+\(|\bassert\w*!?\s*\(|\bAssert\w*[.:]|\.Should\(|->assert\w+\(|\brequire\.\w+\(t\b"
+                     r"|\bt\.(Error|Fatal|Fail)\w*\(")
+_SWALLOW = re.compile(r"except(\s+(Base)?Exception)?(\s+as\s+\w+)?:\s*(pass)?\s*$|catch\s*(\([^)]*\))?\s*\{\s*\}|^\+\s*_\s*=\s*err\b|if\s+err\s*!=\s*nil\s*\{\s*\}"
+                      r"|\)\s*\.ok\(\)\s*;|Err\(_\)\s*=>\s*(\(\)|\{\s*\})")
+_DISABLED = re.compile(r"#\s*(noqa|type:\s*ignore|nosec)|eslint-disable|@ts-(ignore|nocheck|expect-error)|@SuppressWarnings|//\s*nolint|#!?\[\s*allow\("
+                       r"|#pragma\s+warning\s+disable|@phpstan-ignore|@psalm-suppress")
 
 
 def weakening(patch: str) -> list[str]:

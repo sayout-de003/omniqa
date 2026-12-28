@@ -1,0 +1,68 @@
+# PostgreSQL, Redis and Temporal without persistence, for the test cluster only.
+apiVersion: v1
+kind: Namespace
+metadata: {name: temporal}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: data}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres, namespace: data}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: pgvector/pgvector@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+          env: [{name: POSTGRES_DB, value: omniqa}, {name: POSTGRES_USER, value: postgres}]
+          envFrom: [{secretRef: {name: postgres}}]
+          readinessProbe: {exec: {command: [pg_isready, -h, 127.0.0.1, -U, postgres, -d, omniqa]}, periodSeconds: 3}
+          volumeMounts: [{name: init, mountPath: /docker-entrypoint-initdb.d}]
+      volumes: [{name: init, configMap: {name: init-db}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: data}
+spec: {selector: {app: postgres}, ports: [{port: 5432}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: redis, namespace: data}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: redis}}
+  template:
+    metadata: {labels: {app: redis}}
+    spec:
+      containers:
+        - name: redis
+          image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redis, namespace: data}
+spec: {selector: {app: redis}, ports: [{port: 6379}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: temporal, namespace: temporal}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: temporal}}
+  template:
+    metadata: {labels: {app: temporal}}
+    spec:
+      containers:
+        - name: temporal
+          image: temporalio/temporal@sha256:6a61f3ebaed5f315cec908d140fc2837d2f81ff8bacd006cbbcb9ad7285ed1fa
+          args: [server, start-dev, --ip, 0.0.0.0, --headless]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: temporal-frontend, namespace: temporal}
+spec: {selector: {app: temporal}, ports: [{port: 7233}]}

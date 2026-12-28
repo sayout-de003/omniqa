@@ -18,6 +18,10 @@ class EnvironmentFailure(WorkerError):
     classification = F.ENVIRONMENT_FAILURE
 
 
+class SignInNotAccepted(EnvironmentFailure):
+    """The application treats a role as signed out, although the test account signed in. That says nothing about the check."""
+
+
 class TestDefect(WorkerError):
     """The scenario does not fit the application, for example a locator that matches nothing."""
 

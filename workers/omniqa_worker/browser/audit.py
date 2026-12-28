@@ -1,6 +1,7 @@
-"""Page audits: accessibility, visual comparison, security headers, performance and layout."""
+"""Page audits: accessibility, keyboard use, visual comparison, security headers, performance and layout."""
 
-import io
+import hashlib
+from collections.abc import Callable
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -8,18 +9,18 @@ from urllib.parse import urlsplit
 
 from omniqa_contracts.discovery import Observation
 from omniqa_contracts.enums import EvidenceLevel, EvidenceType, Severity
-from PIL import Image, ImageChops, ImageFilter
 from playwright.sync_api import Error as PlaywrightError
 
 from ..common import absolute, route_of
-from ..errors import EnvironmentFailure, PolicyBlocked
+from ..errors import DeadlineExceeded, EnvironmentFailure, PolicyBlocked
 from ..runtime import JobContext
-from .dom import LAYOUT, VITALS, VITALS_INIT
+from .dom import LAYOUT, MOTION, VITALS, VITALS_INIT
+from .images import CHANGED_SHARE, compare_images
+from .keyboard import KeyboardAudit
 from .login import dismiss_consent, login
 from .session import BrowserSession, is_crash
 
 IMPACT = {"critical": Severity.HIGH, "serious": Severity.MEDIUM, "moderate": Severity.LOW, "minor": Severity.INFO}
-CHANGED_SHARE = 0.001  # of the page's pixels
 # "Poor" thresholds of the published Core Web Vitals, plus a TTFB of 1.8 s.
 LIMITS = {"lcp_ms": 4000, "cls": 0.25, "ttfb_ms": 1800}
 
@@ -74,6 +75,8 @@ class Auditor:
             self.layout(route)
         if "visual" in checks:
             self.visual(url, route)
+            if self.ctx.input.reduced_motion and first_viewport:
+                self.reduced_motion(url, route)
 
     # ---- performance
     def performance(self, url: str, route: str) -> None:
@@ -159,6 +162,9 @@ class Auditor:
         if m["covered"]:
             problems.append(("covered_control", f"A control on {route} is covered at {view}",
                              "; ".join(f"{a} is under {b}" for a, b in m["covered"]), Severity.MEDIUM, m["covered"]))
+        if m["overlaps"]:
+            problems.append(("overlap", f"Text on {route} is drawn over other text at {view}",
+                             "; ".join(f"{a} and {b}" for a, b in m["overlaps"]), Severity.MEDIUM, m["overlaps"]))
         if m["clipped"]:
             problems.append(("clipped_text", f"Text is cut off on {route} at {view}", "; ".join(m["clipped"]),
                              Severity.LOW, m["clipped"]))
@@ -171,87 +177,170 @@ class Auditor:
 
     # ---- visual
     def visual(self, url: str, route: str) -> None:
-        view = f"{self.s.viewport[0]}x{self.s.viewport[1]}"
-        self.s.page.evaluate("() => { scrollTo(0, 0); return document.fonts.ready.then(() => true); }")
-        now = self.s.capture(self.ctx.input.mask_selectors, full_page=True)
-        if now is None:
+        page, schemes = self.s.page, self.ctx.input.color_schemes
+        page.evaluate("() => { scrollTo(0, 0); return document.fonts.ready.then(() => true); }")
+        light = self._whole()
+        if light is None:
             return
-        about = {"url": url, "viewport": view, "role": self.role}
-        current = self.ctx.upload(EvidenceType.SCREENSHOT, now, "image/png", f"{route} at {view}",
-                                  extra={**about, "baseline_candidate": True})
+        if "light" in schemes:
+            self._views(url, route, light, "")
+        if "dark" in schemes:
+            try:
+                page.emulate_media(color_scheme="dark")
+                page.wait_for_timeout(400)
+                if self._variant(url, route, light, "dark") and "accessibility" in self.ctx.input.checks:
+                    self._dark_contrast(route)
+            finally:
+                page.emulate_media(color_scheme="light")
+
+    def _whole(self) -> bytes | None:
+        return self.s.capture(self.ctx.input.mask_selectors, full_page=True)
+
+    def _variant(self, url: str, route: str, normal: bytes, name: str) -> bool:
+        """Compares a variant of the page, if the page has one at all."""
+        now = self._whole()
+        differs = now is not None and compare_images(normal, now)[0] > CHANGED_SHARE
+        self.metrics.setdefault(route, {})[f"has_{name.replace('-', '_')}_variant"] = differs
+        if differs:
+            self._views(url, route, now, f";{name}")
+        return differs
+
+    def _views(self, url: str, route: str, whole: bytes, variant: str) -> None:
+        view = f"{self.s.viewport[0]}x{self.s.viewport[1]}{variant}"
+        self._compare(url, route, view, whole)
+        for css in self.ctx.input.components:
+            part = f"{view};{component_key(css)}"
+            try:
+                found = self.s.page.locator(css).locator("visible=true")
+                now = self.s.capture(self.ctx.input.mask_selectors, element=found.first) if found.count() else None
+            except PlaywrightError as e:
+                if is_crash(e):
+                    raise
+                self.metrics.setdefault("component_errors", {})[css] = str(e).splitlines()[0][:200]
+                continue
+            if now is not None:
+                self._compare(url, route, part, now, css)
+            elif baseline := self._baseline(url, part):
+                self.note("visual_diff", f"visual_diff:{route}:{part}", f"The component {css} is missing on {route} at {view}",
+                          "The approved baseline shows it, but it is not visible now.", Severity.MEDIUM, [baseline],
+                          component=css, baseline_evidence_id=baseline)
+
+    def _baseline(self, url: str, view: str) -> str | None:
         known = self.ctx.input.baselines
-        baseline = known.get(f"{url}|{view}") or known.get(f"{urlsplit(url).path}|{view}")
+        return known.get(f"{url}|{view}") or known.get(f"{urlsplit(url).path}|{view}")
+
+    def _compare(self, url: str, route: str, view: str, now: bytes, component: str | None = None) -> None:
+        about = {"url": url, "viewport": view, "role": self.role} | ({"component": component} if component else {})
+        what = f"{component} on {route}" if component else route
+        current = self.ctx.upload(EvidenceType.SCREENSHOT, now, "image/png", f"{what} at {view}",
+                                  extra={**about, "baseline_candidate": True})
+        baseline = self._baseline(url, view)
         if baseline is None:
             return
         share, regions, picture = compare_images(self.ctx.download(baseline), now)
         self.metrics.setdefault(route, {})[f"visual_change_{view}"] = round(share, 5)
         if share <= CHANGED_SHARE:
             return
-        diff = self.ctx.upload(EvidenceType.VISUAL_DIFF, picture, "image/png", f"Changes on {route} at {view}", extra=about)
-        self.note("visual_diff", f"visual_diff:{route}:{view}", f"{route} looks different at {view}",
-                  f"{share:.2%} of the page differs from the approved baseline.",
+        diff = self.ctx.upload(EvidenceType.VISUAL_DIFF, picture, "image/png", f"Changes on {what} at {view}", extra=about)
+        self.note("visual_diff", f"visual_diff:{route}:{view}", f"{what} looks different at {view}",
+                  f"{share:.2%} of the {'component' if component else 'page'} differs from the approved baseline.",
                   Severity.MEDIUM if share > 0.05 else Severity.LOW, [diff, current, baseline],
-                  changed_share=share, regions=regions, current_evidence_id=current, baseline_evidence_id=baseline)
+                  changed_share=share, regions=regions, current_evidence_id=current, baseline_evidence_id=baseline,
+                  **({"component": component} if component else {}))
+
+    def _dark_contrast(self, route: str) -> None:
+        self.s.page.add_script_tag(content=axe_source())
+        found = self.s.page.evaluate("""() => axe.run(document, { resultTypes: ['violations'],
+          runOnly: { type: 'rule', values: ['color-contrast'] } }).then(r => r.violations.flatMap(v => v.nodes.map(
+          n => ({ html: n.html.slice(0, 300), why: n.failureSummary, target: String(n.target[0]) }))))""")
+        if found:
+            shot = self.s.screenshot(f"{route} in the dark theme")
+            self.note("axe_violation", f"axe_violation:{route}:color-contrast:dark", f"Low contrast in the dark theme ({route})",
+                      f"{len(found)} element(s), for example {found[0]['html']}. {found[0]['why']}", Severity.MEDIUM, [shot],
+                      EvidenceLevel.DETERMINISTIC, rule="color-contrast", wcag=["wcag143"], theme="dark",
+                      selectors=[n["target"] for n in found[:10]], count=len(found))
+
+    def reduced_motion(self, url: str, route: str) -> None:
+        page = self.s.page
+        normal = self._whole()
+        try:
+            page.emulate_media(reduced_motion="reduce")
+            self.s.goto(url)  # scripts read the preference when they start
+            page.wait_for_timeout(500)
+            moving = page.evaluate(MOTION)
+            if moving:
+                self.note("motion_not_reduced", f"motion_not_reduced:{route}",
+                          f"{route} keeps moving when less motion is asked for",
+                          f"Still animated with prefers-reduced-motion: {'; '.join(moving)}. Related: WCAG 2.2.2 Pause, "
+                          "Stop, Hide (A) and 2.3.3 Animation from Interactions (AAA).", Severity.LOW,
+                          wcag=["wcag222", "wcag233"], oracle="heuristic", elements=moving)
+            if normal is not None:
+                self._variant(url, route, normal, "reduced-motion")
+        finally:
+            page.emulate_media(reduced_motion="no-preference")
+
+    # ---- keyboard
+    def keyboard(self, url: str) -> None:
+        route = route_of(url)
+        about = self.metrics.setdefault(route, {})
+        if "redirected_to" in about or "status" in about:
+            return
+        self.s.goto(url)
+        dismiss_consent(self.s)
+        self.s.goto(url)  # from the start of the page, without the consent banner
+        given = self.ctx.input.dialog_openers
+        about["keyboard"] = KeyboardAudit(self.s, self.note, route).run(given.get(url) or given.get(urlsplit(url).path) or [])
 
 
-def compare_images(before: bytes, after: bytes) -> tuple[float, list[list[int]], bytes]:
-    """(changed share, changed boxes, picture with the changes in red). Isolated pixels, which font smoothing
-    causes, are ignored."""
-    a, b = (Image.open(io.BytesIO(x)).convert("RGB") for x in (before, after))
-    size = (max(a.width, b.width), max(a.height, b.height))
-    pads = [Image.new("RGB", size, "white") for _ in range(2)]
-    pads[0].paste(a)
-    pads[1].paste(b)
-    channels = ImageChops.difference(*pads).split()
-    strongest = ImageChops.lighter(ImageChops.lighter(channels[0], channels[1]), channels[2])
-    changed = strongest.point(lambda v: 255 if v > 32 else 0)
-    # Keep a pixel when at least 3 of the 9 around it changed. Eroding instead would erase thin text strokes.
-    crowded = changed.filter(ImageFilter.Kernel((3, 3), [1] * 9, scale=9)).point(lambda v: 255 if v >= 84 else 0)
-    mask = ImageChops.darker(changed, crowded)
-    share = mask.histogram()[255] / (size[0] * size[1])
-    step, boxes = 100, []
-    for top in range(0, size[1], step):
-        band = mask.crop((0, top, size[0], min(top + step, size[1]))).getbbox()
-        if not band:
-            continue
-        box = [band[0], top + band[1], band[2], top + band[3]]
-        if boxes and box[1] - boxes[-1][3] <= 10:
-            last = boxes[-1]
-            boxes[-1] = [min(last[0], box[0]), last[1], max(last[2], box[2]), box[3]]
-        else:
-            boxes.append(box)
-    faded = Image.blend(pads[1], Image.new("RGB", size, "white"), 0.6)
-    faded.paste(Image.new("RGB", size, (220, 30, 30)), mask=mask)
-    out = io.BytesIO()
-    faded.save(out, "PNG", optimize=True)
-    return share, boxes[:20], out.getvalue()
+def component_key(css: str) -> str:
+    return f"c-{hashlib.sha256(css.encode()).hexdigest()[:10]}"
 
 
 def audit(ctx: JobContext) -> dict:
     data = ctx.input
-    first = tuple(data.viewports[0]) if data.viewports else (1280, 800)
-    skipped = []
-    with BrowserSession(ctx, data.base_url, first, init_script=VITALS_INIT, bypass_csp=True) as s:
+    viewports = [tuple(v) for v in data.viewports] or [(1280, 800)]
+    skipped: list[dict[str, str]] = []
+    done = 0
+
+    def each(work: Callable[[str], None]) -> None:
+        nonlocal done
+        for url in data.urls:
+            ctx.check_cancelled()
+            try:
+                work(absolute(data.base_url, url))
+                done += 1
+            except (EnvironmentFailure, PolicyBlocked) as e:
+                skipped.append({"url": url, "reason": str(e)})
+            except PlaywrightError as e:
+                if is_crash(e):
+                    raise
+                skipped.append({"url": url, "reason": str(e).splitlines()[0][:300]})
+
+    with BrowserSession(ctx, data.base_url, viewports[0], init_script=VITALS_INIT, bypass_csp=True) as s:
         auditor = Auditor(ctx, s)
         if data.role:
             account = ctx.account(data.role)
             if account is None:
                 raise EnvironmentFailure(f"No test account is stored for the role {data.role}")
             login(s, account)
-        for i, viewport in enumerate(data.viewports or [first]):
-            s.viewport = tuple(viewport)
+
+        def resize(viewport: tuple[int, int]) -> None:
+            s.viewport = viewport
             s.page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
-            for url in data.urls:
-                ctx.check_cancelled()
-                try:
-                    auditor.page(absolute(data.base_url, url), i == 0)
-                except (EnvironmentFailure, PolicyBlocked) as e:
-                    skipped.append({"url": url, "reason": str(e)})
-                except PlaywrightError as e:
-                    if is_crash(e):
-                        raise
-                    skipped.append({"url": url, "reason": str(e).splitlines()[0][:300]})
-    if data.urls and len(skipped) == len(data.urls) * len(data.viewports or [first]):
+
+        complete = True
+        try:
+            for i, viewport in enumerate(viewports):
+                resize(viewport)
+                each(lambda url, first=i == 0: auditor.page(url, first))
+            if "accessibility" in data.checks:  # last, because it is the slowest
+                resize(viewports[0])
+                each(auditor.keyboard)
+        except DeadlineExceeded:
+            if not done:
+                raise
+            complete = False  # what was found so far is still reported
+    if data.urls and not done:
         raise EnvironmentFailure(f"No page could be audited: {skipped[0]['reason']}")
     return {"observations": [o.model_dump(mode="json") for o in auditor.found.values()], "metrics": auditor.metrics,
-            "skipped": skipped}
+            "skipped": skipped, "complete": complete}

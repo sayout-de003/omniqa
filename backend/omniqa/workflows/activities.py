@@ -1,6 +1,7 @@
 """Database side of QARunWorkflow. Every activity is idempotent, because Temporal may run it again."""
 
 import json
+import time
 from collections.abc import Callable
 from functools import wraps
 from typing import Any
@@ -15,23 +16,33 @@ from omniqa_contracts.enums import (
     Operation,
     RunStatus,
 )
-from omniqa_contracts.protocol import AnalyzeRepositoryInput, AuditInput, DiscoverInput, ExecuteScenarioInput
-from omniqa_contracts.scenario import HttpRequest, ScenarioSpec
+from omniqa_contracts.protocol import (
+    AnalyzeRepositoryInput,
+    AuditInput,
+    DiscoverInput,
+    ExecuteScenarioInput,
+    MobileDiscoverInput,
+    MobileScenarioInput,
+)
+from omniqa_contracts.scenario import HttpRequest, ScenarioSpec, Target
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from ..core.errors import AppError, LimitExceeded, Unavailable
+from ..core.errors import AppError, Conflict, LimitExceeded, Unavailable
 from ..core.tenancy import system_session, tenant_session
 from ..db import models as m
 from ..modules.evidence.service import purge_expired, read_bytes
 from ..modules.jobs import service as jobs
+from ..modules.mobile import service as mobile
+from ..modules.test_runs import exploration
 from ..modules.test_runs import service as runs
 
 log = structlog.get_logger()
 OPERATION = {"browser": Operation.BROWSER_EXECUTE_SCENARIO, "api": Operation.API_EXECUTE_SCENARIO,
-             "desktop": Operation.DESKTOP_EXECUTE_SCENARIO}
+             "desktop": Operation.DESKTOP_EXECUTE_SCENARIO, "android": Operation.MOBILE_EXECUTE_SCENARIO,
+             "ios": Operation.MOBILE_EXECUTE_SCENARIO}
 DEFAULT_PARALLEL = 4
 AUDIT_URLS = 12
 
@@ -72,8 +83,9 @@ def begin_run(org_id: str, run_id: str) -> dict[str, Any] | None:
         project = db.get_one(m.Project, run.project_id)
         run.started_at = run.started_at or m.now()
         parallel = run.config.get("max_parallel") or project.budgets.get("max_parallel") or DEFAULT_PARALLEL
-        return {"kind": run.kind, "repository": bool(run.repository_id and run.kind != "verify"),
-                "parallel": max(1, min(20, int(parallel))), "paused": run.pause_requested}
+        return {"kind": run.kind, "repository": bool(run.repository_id and run.kind not in ("verify", "checks") and not run.config.get("skip_repository")),
+                "parallel": max(1, min(20, int(parallel))), "paused": run.pause_requested,
+                "compatibility": bool(run.config.get("compatibility")) and run.kind != "discovery"}
 
 
 @activity.defn
@@ -102,8 +114,10 @@ def job_error(org_id: str, run_id: str, job_id: str) -> str:
 
 
 # ---------------------------------------------------------------- analysis and discovery
-def _roles(db: Session, environment_id: str) -> list[str]:
-    return list(db.scalars(select(m.TestAccount.role).where(m.TestAccount.environment_id == environment_id)
+def _roles(db: Session, run: m.TestRun) -> list[str]:
+    if run.config.get("untrusted"):  # a pull request from a fork: no accounts
+        return []
+    return list(db.scalars(select(m.TestAccount.role).where(m.TestAccount.environment_id == run.environment_id)
                            .order_by(m.TestAccount.role)))
 
 
@@ -124,14 +138,19 @@ def enqueue_phase(org_id: str, run_id: str, phase: str) -> str | None:
                                input=AnalyzeRepositoryInput(source=source), agent_id=repo.agent_id, repository_id=repo.id)
             return job.id
         env = db.get_one(m.Environment, run.environment_id)
+        if mobile.platform_of(db, env):
+            if problem := mobile.agent_problem(db, env, Operation.MOBILE_DISCOVER):
+                raise Conflict(problem)
+            t = mobile.target_for_run(db, run, env)
+            return jobs.enqueue(db, **common, operation=Operation.MOBILE_DISCOVER, input=MobileDiscoverInput(
+                platform=t.platform, app_id=t.app_id, build_evidence_id=t.evidence_id, device=t.device)).id
         if not env.base_url:
             raise Unavailable("The environment has no URL to explore.")
-        roles = _roles(db, env.id)
+        roles = _roles(db, run)
         project = db.get_one(m.Project, run.project_id)
         job = jobs.enqueue(db, **common, operation=Operation.BROWSER_DISCOVER, account_roles=roles, input=DiscoverInput(
-            base_url=env.base_url, roles=roles, mode=run.config.get("exploration_mode", "autonomous"),
-            focus_urls=run.config.get("focus_urls", []), exclude_patterns=project.exclude_patterns,
-            openapi_url=env.openapi_url))
+            base_url=env.base_url, roles=roles, exclude_patterns=project.exclude_patterns, openapi_url=env.openapi_url,
+            **exploration.for_job(db, run)))
         return job.id
 
 
@@ -194,9 +213,12 @@ def _policy_block(spec: ScenarioSpec, env: m.Environment, project: m.Project, ru
         return "This project is in Observe mode, which does not change application data."
     if (spec.destructive or "DELETE" in methods) and not destructive_ok:
         return "It may delete data. Allow destructive tests for this environment or approve them for the run."
+    needs = {spec.user_role} | {getattr(s.do, k, None) for s in [*spec.steps, *spec.cleanup] for k in ("role", "auth_role")}
+    if run.config.get("untrusted") and needs - {None, "guest"}:
+        return "It needs a test account. Runs for pull requests from forks do not get any."
     if spec.adapter == "desktop" and not env.agent_id:
         return "Desktop tests need an environment connected to a local agent."
-    if spec.adapter != "desktop" and not env.base_url:
+    if spec.adapter in ("browser", "api") and not env.base_url:
         return "The environment has no URL."
     return None
 
@@ -233,6 +255,11 @@ def enqueue_scenarios(org_id: str, run_id: str, version_ids: list[str], purpose:
             _check_budget(db, run)
         except LimitExceeded as e:
             out["stopped"] = f"Stopped starting scenarios: {e.message}"
+        from ..modules.defect_intelligence import compatibility
+        from ..modules.scenarios.api_auth import api_auth
+        from ..modules.test_data.service import bind
+
+        sign_in = api_auth(latest_discovery(db, run))
         for id_ in version_ids:
             version = db.get_one(m.ScenarioVersion, id_)
             ex, new = _execution(db, run, version, purpose)
@@ -241,21 +268,41 @@ def enqueue_scenarios(org_id: str, run_id: str, version_ids: list[str], purpose:
                     out["job_ids"].append(ex.job_id)
                 continue
             spec = ScenarioSpec.model_validate(version.spec)
+            is_mobile = spec.adapter in mobile.PLATFORMS
             reason = out["stopped"] or _policy_block(spec, env, project, run)
+            if is_mobile and not reason:
+                reason = mobile.block_reason(db, env, spec.adapter)
+            if not reason:
+                spec, reason = bind(db, run.project_id, spec)
             if reason:
                 _block(ex, reason)
                 continue
             steps = [s.do for s in [*spec.steps, *spec.cleanup]]
             roles = {spec.user_role} | {getattr(d, "role", None) for d in steps} | {getattr(d, "auth_role", None) for d in steps}
+            given = ExecuteScenarioInput(base_url=env.base_url, api_auth=sign_in, scenario=spec, scenario_execution_id=ex.id,
+                                         browser=compatibility.browser_of(purpose),
+                                         record_video=bool(run.config.get("record_video")))
+            if is_mobile:
+                t = mobile.target_for_run(db, run, env)
+                given = MobileScenarioInput(**dict(given), platform=t.platform, app_id=t.app_id,
+                                            build_evidence_id=t.evidence_id, device=t.device)
             job = jobs.enqueue(
                 db, organization_id=org_id, project_id=run.project_id, run_id=run_id, environment_id=env.id,
                 operation=OPERATION[spec.adapter], idempotency_key=f"{run_id}:{purpose}:{id_}",
-                account_roles=sorted(roles - {None, "guest"}), input=ExecuteScenarioInput(
-                    base_url=env.base_url, scenario=spec, scenario_execution_id=ex.id,
-                    record_video=bool(run.config.get("record_video"))))
+                account_roles=sorted(roles - {None, "guest"}), input=given)
             ex.job_id = job.id
             out["job_ids"].append(job.id)
     return out
+
+
+@activity.defn
+@_errors
+def compatibility_scenarios(org_id: str, run_id: str, stage: str) -> dict[str, Any]:
+    """`first`: the scenarios for each other browser. `again`: those that failed there and not in the main browser."""
+    from ..modules.defect_intelligence import compatibility
+
+    with tenant_session(org_id) as db:
+        return compatibility.batches(db, run_id, stage)
 
 
 @activity.defn
@@ -282,45 +329,76 @@ def latest_discovery(db: Session, run: m.TestRun) -> DiscoveryBundle | None:
 @activity.defn
 @_errors
 def enqueue_audits(org_id: str, run_id: str) -> list[str]:
-    """One audit job per role, over pages no earlier role covered."""
+    """The page audits and the project's checks, except the load test."""
+    from ..modules.checks.service import plan_checks
+
     with tenant_session(org_id) as db:
         run = _run(db, run_id)
-        checks = run.config.get("audits")
-        bundle = latest_discovery(db, run)
-        if bundle is None or checks == []:
-            return []
-        env = db.get_one(m.Environment, run.environment_id)
-        baselines = {f"{b.url}|{b.viewport}": b.evidence_id for b in db.scalars(
-            select(m.VisualBaseline).where(m.VisualBaseline.environment_id == env.id))}
-        seen: set[str] = set()
-        ids = []
-        known = set(_roles(db, env.id))
-        for role in ["guest", *sorted(known)]:
-            urls = []
-            for page in bundle.pages:
-                if page.route in seen or role not in (page.roles or ["guest"]) or (page.status or 200) >= 400:
-                    continue
-                seen.add(page.route)
-                urls.append(page.url)
-            urls = urls[:AUDIT_URLS]
-            if not urls:
+        audits = [] if run.kind == "checks" else _page_audits(db, run)
+        return audits + plan_checks(db, run)
+
+
+@activity.defn
+@_errors
+def enqueue_load_test(org_id: str, run_id: str) -> list[str]:
+    from ..modules.checks.service import plan_checks
+
+    with tenant_session(org_id) as db:
+        return plan_checks(db, _run(db, run_id), load=True)
+
+
+def _page_audits(db: Session, run: m.TestRun) -> list[str]:
+    """One audit job per role, over pages no earlier role covered."""
+    checks = run.config.get("audits")
+    bundle = latest_discovery(db, run)
+    if bundle is None or checks == [] or bundle.base_url.startswith("app://"):  # an app has no pages to audit
+        return []
+    env = db.get_one(m.Environment, run.environment_id)
+    baselines = {f"{b.url}|{b.viewport}": b.evidence_id for b in db.scalars(
+        select(m.VisualBaseline).where(m.VisualBaseline.environment_id == env.id))}
+    seen: set[str] = set()
+    ids = []
+    known = set(_roles(db, run))
+    for role in ["guest", *sorted(known)]:
+        urls = []
+        for page in bundle.pages:
+            if page.route in seen or role not in (page.roles or ["guest"]) or (page.status or 200) >= 400:
                 continue
-            options = {"checks": checks} if checks else {}
-            job = jobs.enqueue(
-                db, organization_id=org_id, project_id=run.project_id, run_id=run_id, environment_id=env.id,
-                operation=Operation.BROWSER_AUDIT, idempotency_key=f"{run_id}:audit:{role}",
-                account_roles=[] if role == "guest" else [role], input=AuditInput(
-                    base_url=env.base_url, urls=urls, role=None if role == "guest" else role,
-                    baselines={k: v for k, v in baselines.items() if k.rsplit("|", 1)[0] in urls},
-                    mask_selectors=env.mask_selectors, **options))
-            ids.append(job.id)
-        return ids
+            seen.add(page.route)
+            urls.append(page.url)
+        urls = urls[:AUDIT_URLS]
+        if not urls:
+            continue
+        options = {"checks": checks} if checks else {}
+        visual = run.config.get("visual") or {}
+        options |= {"components": visual.get("components", []), "color_schemes": visual.get("themes", ["light"]),
+                    "reduced_motion": visual.get("reduced_motion", False), "dialog_openers": _dialog_openers(bundle, role)}
+        job = jobs.enqueue(
+            db, organization_id=run.organization_id, project_id=run.project_id, run_id=run.id, environment_id=env.id,
+            operation=Operation.BROWSER_AUDIT, idempotency_key=f"{run.id}:audit:{role}",
+            account_roles=[] if role == "guest" else [role], input=AuditInput(
+                base_url=env.base_url, urls=urls, role=None if role == "guest" else role,
+                baselines={k: v for k, v in baselines.items() if k.rsplit("|", 1)[0] in urls},
+                mask_selectors=env.mask_selectors, **options))
+        ids.append(job.id)
+    return ids
+
+
+def _dialog_openers(bundle: DiscoveryBundle, role: str) -> dict[str, list[Target]]:
+    pages = {p.key: p for p in bundle.pages}
+    out: dict[str, list[Target]] = {}
+    for t in bundle.transitions:
+        start, end = pages.get(t.from_key), pages.get(t.to_key)
+        if t.target and t.role == role and start and end and end.dialogs and not start.dialogs and start.route == end.route:
+            out.setdefault(start.url, []).append(t.target)
+    return {url: targets[:5] for url, targets in out.items()}
 
 
 @activity.defn
 @_errors
 def ingest_audits(org_id: str, run_id: str, job_ids: list[str]) -> list[str]:
     """Returns what could not be audited."""
+    from ..modules.checks import service as checks
     from ..modules.defect_intelligence.service import process_observations
 
     problems = []
@@ -329,13 +407,17 @@ def ingest_audits(org_id: str, run_id: str, job_ids: list[str]) -> list[str]:
         metrics: dict[str, Any] = {}
         for id_ in job_ids:
             job = db.get_one(m.TestJob, id_)
+            if job.operation in checks.OPERATIONS:  # finalize_run reports their problems
+                checks.ingest(db, run, job)
+                continue
             if job.status != "completed":
                 problems.append(f"A page audit did not finish: {(job.result or {}).get('error') or job.status}")
                 continue
             output = job.result["output"]
             process_observations(db, run_id, [Observation.model_validate(o) for o in output.get("observations", [])])
             metrics.update(output.get("metrics") or {})
-        run.summary = {**run.summary, "page_metrics": metrics}
+        if metrics:
+            run.summary = {**run.summary, "page_metrics": metrics}
     return problems
 
 
@@ -354,17 +436,20 @@ def reproduction_targets(org_id: str, run_id: str) -> list[str]:
 @_errors
 def investigate(org_id: str, run_id: str) -> None:
     from ..modules.defect_intelligence.service import investigate as run_investigation
+    from ..modules.regression.maintenance import suggest
     from ..modules.regression.service import compare
 
     with tenant_session(org_id) as db:
         run_investigation(db, run_id)
         compare(db, run_id)
+        suggest(db, run_id)
 
 
 # ---------------------------------------------------------------- the end
 @activity.defn
 @_errors
 def finalize_run(org_id: str, run_id: str, outcome: str, problems: list[str]) -> str:
+    from ..modules.checks import service as checks
     from ..modules.ci.service import evaluate_gate
     from ..modules.notifications.service import notify
     from ..modules.reporting.service import build_report, summarize
@@ -374,17 +459,20 @@ def finalize_run(org_id: str, run_id: str, outcome: str, problems: list[str]) ->
         if run.status in TERMINAL_RUN:
             return run.status
         jobs.cancel_for_run(db, run_id)  # nothing may keep running once the run has ended
+        if outcome != "cancelled":
+            problems = problems + checks.problems(run)
         db.flush()
         run.summary = {**run.summary, **summarize(db, run), "problems": problems}
         counts = run.summary["executions"]
+        evaluated = checks.finished(run) if run.kind == "checks" else counts["evaluated"]
         if outcome == "cancelled":
             status, detail = RunStatus.CANCELLED, problems[0] if problems else "Cancelled."
-        elif outcome == "failed" or (problems and run.kind != "discovery" and not counts["evaluated"]):
+        elif outcome == "failed" or (problems and run.kind != "discovery" and not evaluated):
             status, detail = RunStatus.FAILED, problems[0]
         elif problems or counts["not_evaluated"]:
             status = RunStatus.PARTIAL
             detail = problems[0] if problems else f"{counts['not_evaluated']} scenarios could not be evaluated."
-        elif run.kind != "discovery" and not counts["evaluated"]:
+        elif run.kind != "discovery" and not evaluated:
             status, detail = RunStatus.PARTIAL, "No scenario was executed."
         else:
             status, detail = RunStatus.COMPLETED, ""
@@ -415,9 +503,9 @@ def run_url(run: m.TestRun) -> str:
 @activity.defn
 @_errors
 def announce_run(org_id: str, run_id: str) -> None:
-    from ..modules.ci.service import publish_to_github
+    from ..modules.ci.service import publish_result
 
-    publish_to_github(org_id, run_id)
+    publish_result(org_id, run_id)
 
 
 # ---------------------------------------------------------------- schedules and maintenance
@@ -449,16 +537,60 @@ def start_waiting_runs() -> int:
 
 
 @activity.defn
+@_errors
+def revive_lost_runs() -> int:
+    return runs.revive_lost_runs()
+
+
+@activity.defn
 def reap_orphan_jobs() -> int:
     return jobs.reap_jobs_without_run()
 
 
 @activity.defn
 def deliver_notifications() -> int:
+    """One transaction per message, so that a crash cannot send the others again."""
     from ..modules.notifications.service import deliver_pending
 
+    sent, deadline = 0, time.monotonic() + 60
+    for _ in range(100):
+        if time.monotonic() > deadline:
+            break
+        with system_session() as db:
+            result = deliver_pending(db, limit=1)
+        if result is None:  # nothing is due
+            break
+        sent += result
+    return sent
+
+
+@activity.defn
+def sync_issues() -> int:
+    from ..modules.issues.service import sync_issues as sync
+
+    return sync()
+
+
+@activity.defn
+def send_weekly_summaries() -> int:
+    from ..modules.summaries.service import send_weekly
+
+    return send_weekly()
+
+
+@activity.defn
+def send_reminders() -> int:
+    from ..modules.summaries.service import send_reminders as send
+
+    return send()
+
+
+@activity.defn
+def purge_notifications() -> None:
+    from ..modules.notifications.service import purge_old
+
     with system_session() as db:
-        return deliver_pending(db)
+        purge_old(db)
 
 
 @activity.defn
@@ -480,7 +612,15 @@ def generate_invoices() -> int:
     return generate_all_invoices()
 
 
-ALL = [begin_run, set_phase, job_states, job_error, enqueue_phase, ingest_phase, plan, enqueue_scenarios, skip_scenarios,
-       enqueue_audits, ingest_audits, reproduction_targets, investigate, finalize_run, announce_run, start_scheduled_run,
-       start_waiting_runs, reap_orphan_jobs, deliver_notifications, purge_evidence,
-       purge_deleted_organizations, generate_invoices]
+@activity.defn
+def check_payments() -> int:
+    from ..modules.billing.payments import check_payments as check
+
+    return check()
+
+
+ALL = [begin_run, set_phase, job_states, job_error, enqueue_phase, ingest_phase, plan, enqueue_scenarios, compatibility_scenarios, skip_scenarios,
+       enqueue_audits, enqueue_load_test, ingest_audits, reproduction_targets, investigate, finalize_run, announce_run,
+       start_scheduled_run, start_waiting_runs, revive_lost_runs, reap_orphan_jobs, deliver_notifications, purge_evidence,
+       sync_issues, send_weekly_summaries, send_reminders, purge_notifications,
+       purge_deleted_organizations, generate_invoices, check_payments]

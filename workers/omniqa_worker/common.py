@@ -33,6 +33,7 @@ class Placeholders:
     unique: str = field(default_factory=lambda: secrets.token_hex(4))
     account: Any = None
     vars: dict[str, str] = field(default_factory=dict)
+    data: dict[str, str] = field(default_factory=dict)  # ScenarioSpec.test_data: only what the scenario uses
 
     _RE = re.compile(r"\{\{\s*([\w.-]+)\s*\}\}")
 
@@ -46,6 +47,8 @@ class Placeholders:
             return getattr(self.account, name.split(".")[1])
         if name.startswith("vars.") and name[5:] in self.vars:
             return self.vars[name[5:]]
+        if name.startswith("data.") and name[5:] in self.data:
+            return self.data[name[5:]].replace("{{unique}}", self.unique)
         raise TestDefect(f"Unknown placeholder {{{{{name}}}}}")
 
     def resolve(self, v: Any) -> Any:

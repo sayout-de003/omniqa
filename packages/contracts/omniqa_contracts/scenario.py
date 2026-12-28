@@ -4,6 +4,8 @@ Values may contain placeholders the worker resolves at execution time:
   {{unique}}            random token, stable within one execution
   {{account.username}} {{account.password}}   the scenario role's credentials (never logged)
   {{vars.NAME}}         a value captured by an earlier extract step
+  {{data.NAME.FIELD}}   a value of the project's test data, from its first row; {{data.NAME.2.FIELD}} from row 2.
+                        {{data.persona.FIELD}} is the persona of the scenario's role
 """
 
 from typing import Annotated, Any, Literal
@@ -155,6 +157,20 @@ class LaunchApp(Strict):
     app: str = Field(description="Bundle id, executable path or application name")
 
 
+class FindRecord(Strict):
+    """Browser adapter. Looks for a record the scenario saved: on the page that is open, then in the list, its search, its
+    newest-first order and its other pages. Stops on the page that shows the record. The record_* checks read the outcome."""
+
+    action: Literal["find_record"] = "find_record"
+    text: str = Field(description="Text that identifies the record")
+    list_url: str
+    field_name: str = Field("", description="Form field that held the text. Tells whether the list shows this field at all")
+    field_label: str = ""
+    search: Target | None = Field(None, description="Search box of the list")
+    on_page: bool = Field(True, description="Also accept the page that is open now")
+    open: bool = Field(False, description="Then open the record")
+
+
 # ---- mobile steps ----
 class Swipe(Strict):
     action: Literal["swipe"] = "swipe"
@@ -178,7 +194,7 @@ class OpenLink(Strict):
 
 StepAction = Annotated[
     Navigate | Click | Fill | Select | SetChecked | Press | Upload | Hover | GoBack | Reload | WaitFor
-    | Login | HttpRequest | Extract | LaunchApp | Drag | Download | Swipe | DeviceControl | OpenLink,
+    | Login | HttpRequest | Extract | LaunchApp | Drag | Download | FindRecord | Swipe | DeviceControl | OpenLink,
     Field(discriminator="action"),
 ]
 
@@ -203,6 +219,12 @@ class Assertion(Strict):
     response_time_ms(op, number)
     focus_visible()            the focused element is visible and shows that it has the focus
     file_downloaded(value)     name of the last downloaded file, regular expression; op/number compare its size when given
+    submit_accepted(target)    the form with this submit control was accepted: it was left, or a success message is shown
+    field_value(target, value) the field holds this value
+    record_found()             the last find_record found it; not evaluable when the list does not show such a field
+    record_shows(value)        the record, wherever it was found, shows this text; not evaluable when it was not found
+    record_count(op, number)   how often the list holds the record; not evaluable when it was not found in the list
+    record_absent()            the last find_record did not find it, although an earlier one did in the list
     app_running()              mobile and desktop: the app under test has not crashed or closed
     """
 
@@ -211,6 +233,7 @@ class Assertion(Strict):
         "element_absent", "element_enabled", "element_count", "http_status", "json_path", "json_schema",
         "header_present", "no_server_error", "no_console_error", "state_changed", "field_invalid",
         "same_status_all", "count_success", "response_time_ms", "focus_visible", "file_downloaded", "app_running",
+        "submit_accepted", "field_value", "record_found", "record_shows", "record_count", "record_absent",
     ]
     description: str = ""
     target: Target | None = None
@@ -247,7 +270,7 @@ class ScenarioSpec(Strict):
     adapter: Literal["browser", "api", "desktop", "android", "ios"]
     user_role: str | None = Field(None, description="None = guest")
     preconditions: list[str] = []
-    test_data: dict[str, str] = {}
+    test_data: dict[str, str] = Field({}, description="Values for {{data...}}. Filled with only those that the steps use")
     mutates_state: bool = Field(False, description="Blocked under Observe autonomy")
     destructive: bool = Field(False, description="Deletes or irreversibly changes data; needs approval")
     steps: list[Step] = Field(min_length=1)

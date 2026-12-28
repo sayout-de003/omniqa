@@ -6,7 +6,7 @@ from omniqa_contracts.enums import Autonomy
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 
-from ...core.context import Ctx, require
+from ...core.context import Ctx, organization_policies, require
 from ...core.errors import Conflict, Invalid
 from ...core.pagination import Page, PageOut, paginate
 from ...core.storage import get_storage
@@ -39,6 +39,7 @@ class Budgets(BaseModel):
     max_states: int | None = Field(None, ge=1, le=1000)
     monthly_browser_seconds: float | None = Field(None, ge=0)
     monthly_desktop_seconds: float | None = Field(None, ge=0)
+    monthly_mobile_seconds: float | None = Field(None, ge=0)
     monthly_api_requests: float | None = Field(None, ge=0)
     monthly_analysis_seconds: float | None = Field(None, ge=0)
     monthly_sandbox_seconds: float | None = Field(None, ge=0)
@@ -46,6 +47,7 @@ class Budgets(BaseModel):
     monthly_llm_output_tokens: float | None = Field(None, ge=0)
     monthly_evidence_bytes: float | None = Field(None, ge=0)
     monthly_video_seconds: float | None = Field(None, ge=0)
+    monthly_load_requests: float | None = Field(None, ge=0)
 
 
 class ProjectIn(BaseModel):
@@ -147,6 +149,11 @@ def create_project(body: ProjectIn, ctx: Annotated[Ctx, Depends(require("project
     from ..usage.service import check_count_limit
 
     _check_gate(body.quality_gate)
+    policies = organization_policies(ctx)
+    if "autonomy" in body.model_fields_set:
+        policies.check_autonomy(body.autonomy)
+    else:
+        body.autonomy = policies.cap_autonomy(body.autonomy)
     check_count_limit(ctx.db, ctx.org_id, "projects")
     if body.workspace_id:
         ws = ctx.get(Workspace, body.workspace_id)
@@ -188,6 +195,8 @@ def update_project(project_id: str, body: ProjectPatch, ctx: Annotated[Ctx, Depe
     _check_gate(body.quality_gate)
     if body.workspace_id:
         ctx.get(Workspace, body.workspace_id)
+    if body.autonomy:
+        organization_policies(ctx).check_autonomy(body.autonomy)
     for k, v in changes.items():
         setattr(row, k, v)
     if body.archived is False and row.archived_at:

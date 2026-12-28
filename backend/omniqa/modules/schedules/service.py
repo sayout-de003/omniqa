@@ -2,6 +2,7 @@
 
 import re
 
+from sqlalchemy import select
 from temporalio.client import (
     Client,
     Schedule,
@@ -15,6 +16,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from ...core.config import get_settings
 from ...core.errors import Invalid, Unavailable
+from ...core.tenancy import system_session
 from ...db import models as m
 from ...workflows.client import call
 
@@ -88,3 +90,12 @@ def remove(s: m.Schedule) -> None:
         call(go)
     except RPCError as e:
         raise Unavailable("The schedule could not be removed. Try again.") from e
+
+
+def restore_missing(present: set[str]) -> int:
+    """Recreate what Temporal no longer has, for example after it was replaced. `present` holds its schedule ids."""
+    with system_session() as db:
+        missing = [s for s in db.scalars(select(m.Schedule)) if _temporal_id(s) not in present]
+    for s in missing:
+        sync(s)
+    return len(missing)

@@ -14,6 +14,7 @@ spec:
         - name: dashboard
           image: omniqa/dashboard
           ports: [{containerPort: 8080}]
+          lifecycle: {preStop: {exec: {command: [sleep, "5"]}}}
           readinessProbe: {httpGet: {path: /, port: 8080}, periodSeconds: 5}
           livenessProbe: {httpGet: {path: /, port: 8080}, periodSeconds: 15, failureThreshold: 4}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
@@ -31,3 +32,8 @@ metadata: {name: dashboard, namespace: omniqa}
 spec:
   selector: {app: dashboard}
   ports: [{port: 8080, targetPort: 8080}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: dashboard, namespace: omniqa}
+spec: {minAvailable: 1, selector: {matchLabels: {app: dashboard}}}

@@ -7,15 +7,16 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from ...adapters import bitbucket, gitlab
 from ...core.config import get_settings
 from ...core.context import Ctx, _permissions, require
 from ...core.crypto import new_token
-from ...core.errors import AppError, Conflict, Forbidden, Invalid
+from ...core.errors import AppError, Conflict, Forbidden, Invalid, NotFound
 from ...core.pagination import Page, PageOut, paginate
 from ...core.tenancy import tenant_session
-from ...db.models import AuditEvent, Integration, Project, Repository, WorkerAgent, now
+from ...db.models import AuditEvent, Integration, Project, Repository, WebhookEndpoint, WorkerAgent, now
 from ..auth.router import CurrentUser
-from . import service
+from . import connections, service
 
 router = APIRouter()
 ONLINE = timedelta(seconds=90)
@@ -29,6 +30,32 @@ class IntegrationOut(BaseModel):
     state: str
     state_detail: str
     created_at: datetime
+    auth: str | None = Field(None, description="oauth or token; GitLab and Bitbucket")
+    access: str | None = Field(None, description="read or write; GitLab and Bitbucket")
+    base_url: str | None = Field(None, description="GitLab")
+
+
+class OAuthIn(BaseModel):
+    access: Literal["read", "write"] = Field("write", description="read: analysis only, without results or repairs")
+    base_url: str | None = Field(None, max_length=300, description="gitlab. Absent = gitlab.com")
+    client_id: str | None = Field(None, max_length=200, description="gitlab. The OAuth application on your own server")
+    client_secret: str | None = Field(None, max_length=300, repr=False)
+
+
+class TokenIn(BaseModel):
+    token: str = Field(min_length=8, max_length=1000, repr=False, description="Project or repository access token. Write-only")
+    access: Literal["read", "write"] = "write"
+    base_url: str | None = Field(None, max_length=300, description="gitlab. Absent = gitlab.com")
+    repository: str | None = Field(None, max_length=200, description="bitbucket. workspace/repository of the token")
+
+
+class RepositoryWebhook(BaseModel):
+    installed: bool = Field(description="Registered at the service by OmniQA")
+    detail: str = Field(description="Why it could not be registered")
+    url: str
+    secret: str | None = Field(None, description="To add the webhook by hand. Only in the answer to POST with reveal=true")
+    events: list[str]
+    last_received_at: datetime | None
 
 
 class ConnectOut(BaseModel):
@@ -43,10 +70,10 @@ class RemoteRepository(BaseModel):
 
 
 class RepositoryIn(BaseModel):
-    provider: Literal["github", "git", "local"]
+    provider: Literal["github", "gitlab", "bitbucket", "git", "local"]
     full_name: str = Field(min_length=1, max_length=300, description="owner/name, https clone URL, or local folder")
     default_branch: str | None = Field(None, max_length=200, pattern=r"^[^\s~^:?*\[\\-][^\s~^:?*\[\\]*$")
-    integration_id: str | None = Field(None, description="github")
+    integration_id: str | None = Field(None, description="github, gitlab and bitbucket")
     agent_id: str | None = Field(None, description="local")
 
 
@@ -133,10 +160,62 @@ def github_callback(user: CurrentUser, state: Annotated[str, Query(max_length=20
     return back(github="connected")
 
 
+# ---------------------------------------------------------------- GitLab and Bitbucket
+Host = Literal["gitlab", "bitbucket"]
+
+
+def _integration(row: Integration) -> IntegrationOut:
+    out = IntegrationOut.model_validate(row)
+    return out.model_copy(update={k: row.config.get(k) for k in ("auth", "access", "base_url")})
+
+
+@router.post("/integrations/{provider}/connect", response_model=ConnectOut, status_code=201)
+def connect_host(provider: Host, body: OAuthIn, user: CurrentUser, ctx: Annotated[Ctx, Depends(require("integrations:manage"))]):
+    """Sign in at the service. For GitHub use /integrations/github/connect."""
+    row, url = connections.start_oauth(ctx.db, ctx.org_id, user.id, provider, base=body.base_url, access=body.access,
+                                       client_id=body.client_id, client_secret=body.client_secret)
+    ctx.audit("integration.connect_started", "integration", row.id, kind=provider)
+    return ConnectOut(integration_id=row.id, url=url)
+
+
+@router.post("/integrations/{provider}/token", response_model=IntegrationOut, status_code=201)
+def connect_host_with_token(provider: Host, body: TokenIn, ctx: Annotated[Ctx, Depends(require("integrations:manage"))]):
+    row = connections.connect_token(ctx.db, ctx.org_id, provider, token=body.token.strip(), base=body.base_url,
+                                    repository=(body.repository or "").strip() or None, access=body.access)
+    ctx.audit("integration.connected", "integration", row.id, kind=provider, auth="token", access=body.access)
+    return _integration(row)
+
+
+@router.get("/integrations/{provider}/callback", include_in_schema=False)
+def host_callback(provider: Host, user: CurrentUser, state: Annotated[str, Query(max_length=2000)],
+                  code: Annotated[str, Query(max_length=1000)] = ""):
+    """The service sends the browser here. As with GitHub, the organisation comes from the signed state."""
+    try:
+        claims = connections.read_state(state, provider)
+        if claims["sub"] != user.id:
+            raise Forbidden("Another person started this connection.", code="wrong_account")
+        if "integrations:manage" not in _permissions(user, claims["org"]):
+            raise Forbidden("Missing permission integrations:manage")
+        if not code:
+            raise Conflict("The access was not granted.", code="access_denied")
+        with tenant_session(claims["org"]) as db:
+            row = db.scalar(select(Integration).where(Integration.id == claims["intg"]).with_for_update())
+            if row is None or row.state != "pending_authorization":
+                raise Conflict("This connection request was already used.", code="invalid_state")
+            connections.finish_oauth(row, code)
+            db.add(AuditEvent(organization_id=row.organization_id, actor_type="user", actor_id=user.id,
+                              action="integration.connected", target_type="integration", target_id=row.id,
+                              data={"kind": provider, "auth": "oauth"}))
+        params = {provider: "connected"}
+    except AppError as e:
+        params = {provider: "error", "reason": e.code}
+    return RedirectResponse(f"{get_settings().dashboard_url}/settings/integrations?{urlencode(params)}", 303)
+
+
 @router.get("/integrations", response_model=PageOut[IntegrationOut])
 def list_integrations(page: Page, ctx: Annotated[Ctx, Depends(require("projects:read"))]):
-    q = select(Integration).where(Integration.organization_id == ctx.org_id, Integration.kind == "github")
-    return paginate(ctx.db, q, Integration, page, IntegrationOut.model_validate)
+    q = select(Integration).where(Integration.organization_id == ctx.org_id, Integration.kind.in_(connections.HOSTS))
+    return paginate(ctx.db, q, Integration, page, _integration)
 
 
 @router.get("/integrations/{integration_id}/repositories", response_model=PageOut[RemoteRepository])
@@ -146,10 +225,12 @@ def list_remote_repositories(integration_id: str, ctx: Annotated[Ctx, Depends(re
 
 @router.delete("/integrations/{integration_id}", status_code=204)
 def delete_integration(integration_id: str, ctx: Annotated[Ctx, Depends(require("integrations:manage"))]):
-    """Forgets the connection here. The App stays installed until someone removes it on GitHub."""
+    """Forgets the connection here. A GitHub App stays installed until someone removes it on GitHub, and an access
+    token stays valid until someone revokes it."""
     row = ctx.get(Integration, integration_id)
+    connections.disconnect(ctx.db, row)
     for repo in ctx.db.scalars(select(Repository).where(Repository.integration_id == row.id)):
-        repo.state, repo.state_detail = "revoked_access", "The GitHub connection was removed."
+        repo.state, repo.state_detail = "revoked_access", "The connection was removed."
     ctx.audit("integration.deleted", "integration", row.id, kind=row.kind)
     ctx.db.flush()
     ctx.db.delete(row)
@@ -201,14 +282,17 @@ def add_repository(project_id: str, body: RepositoryIn, ctx: Annotated[Ctx, Depe
 
     project = ctx.get(Project, project_id)
     name, branch, integration_id, agent_id = body.full_name.strip(), body.default_branch, None, None
-    if body.provider == "github":
+    if body.provider in connections.HOSTS:
+        label = connections.LABELS[body.provider]
         if not body.integration_id:
-            raise Invalid("Choose a GitHub connection. For a public repository you can also use its https clone URL.")
+            raise Invalid(f"Choose a {label} connection. For a public repository you can also use its https clone URL.")
         integration = ctx.get(Integration, body.integration_id)
+        if integration.kind != body.provider:
+            raise Invalid(f"This is not a {label} connection.")
         found = next((r for r in service.available_repositories(integration)
                       if r["full_name"].lower() == name.lower()), None)
         if not found:
-            raise Invalid("OmniQA cannot see this repository. Give the GitHub App access to it first.",
+            raise Invalid(f"OmniQA cannot see this repository. Give the {label} connection access to it first.",
                           code="repository_not_accessible")
         if found["private"]:
             require_feature(ctx.db, ctx.org_id, "private_repositories")
@@ -228,8 +312,38 @@ def add_repository(project_id: str, body: RepositoryIn, ctx: Annotated[Ctx, Depe
     ctx.db.add(row)
     ctx.db.flush()
     service.check_repository(ctx.db, row)
+    if row.provider in ("gitlab", "bitbucket"):
+        connections.install_webhook(ctx.db, row)
     ctx.audit("repository.connected", "repository", row.id, project_id=project.id, provider=row.provider, name=name)
     return row
+
+
+def _webhook(row: WebhookEndpoint, *, reveal: bool = False) -> RepositoryWebhook:
+    secret = connections.endpoint_secret(row) if reveal else None
+    if secret and row.kind == "gitlab":
+        secret = gitlab.plain_token(secret)  # what a person enters as "Secret token"
+    return RepositoryWebhook(
+        installed=bool(row.external_id) and not row.detail, detail=row.detail, url=connections.endpoint_url(row), secret=secret,
+        events=bitbucket.EVENTS if row.kind == "bitbucket" else ["push", "merge_requests", "deployment"],
+        last_received_at=row.last_received_at)
+
+
+@router.get("/repositories/{repository_id}/webhook", response_model=RepositoryWebhook)
+def get_repository_webhook(repository_id: str, ctx: Annotated[Ctx, Depends(require("integrations:manage"))]):
+    row = connections.repository_endpoint(ctx.db, ctx.get(Repository, repository_id))
+    if row is None:
+        raise NotFound("This repository has no webhook of its own.")
+    return _webhook(row)
+
+
+@router.post("/repositories/{repository_id}/webhook", response_model=RepositoryWebhook)
+def install_repository_webhook(repository_id: str, ctx: Annotated[Ctx, Depends(require("integrations:manage"))],
+                               reveal: Annotated[bool, Query(description="Show the secret, to add the webhook by hand")] = False):
+    """Registers the webhook at GitLab or Bitbucket, or tries again."""
+    repo = ctx.get(Repository, repository_id)
+    row = connections.install_webhook(ctx.db, repo)
+    ctx.audit("repository.webhook_installed", "repository", repo.id, project_id=repo.project_id, ok=not row.detail, revealed=reveal)
+    return _webhook(row, reveal=reveal)
 
 
 @router.get("/repositories/{repository_id}", response_model=RepositoryOut)
@@ -248,5 +362,6 @@ def check_repository(repository_id: str, ctx: Annotated[Ctx, Depends(require("in
 @router.delete("/repositories/{repository_id}", status_code=204)
 def remove_repository(repository_id: str, ctx: Annotated[Ctx, Depends(require("integrations:manage"))]):
     row = ctx.get(Repository, repository_id)
+    connections.remove_webhook(ctx.db, row)
     ctx.audit("repository.disconnected", "repository", row.id, project_id=row.project_id, name=row.full_name)
     ctx.db.delete(row)
