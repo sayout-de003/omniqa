@@ -81,6 +81,7 @@ class PaymentOut(BaseModel):
     amount_paise: int
     status: str = Field(description="creating | open | paid | failed | expired")
     paid_at: datetime | None
+    detail: str = Field(description="What went wrong, such as another amount than the invoice asks for")
 
 
 def _sub(row) -> SubscriptionOut:

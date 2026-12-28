@@ -189,6 +189,10 @@ def test_a_connection_needs_a_test_and_belongs_to_owners(client, make_org, idp):
     url = f"{org.url}/sso/connections/{c}"
     assert client.patch(url, json={"enabled": True}, headers=CSRF).json()["error"]["code"] == "not_tested"
     r = client.post(f"{url}/test", headers=CSRF)
+    state = parse_qs(urlsplit(r.json()["redirect_url"]).query)["state"][0]
+    failed = client.get(f"/api/v1/auth/sso/oidc/{c}/callback", params={"state": state, "error": "access_denied"}, follow_redirects=False)
+    assert failed.headers["location"].endswith(f"/settings/organization?sso_test=failed&connection={c}")
+    r = client.post(f"{url}/test", headers=CSRF)
     idp.params = {k: v[0] for k, v in parse_qs(urlsplit(r.json()["redirect_url"]).query).items()}
     idp.claims = {"email": f"ana@{org.domain}"}
     assert "sso_test=ok" in callback(client, c, idp.params["state"]).headers["location"]

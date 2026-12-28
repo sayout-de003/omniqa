@@ -233,6 +233,12 @@ def answer_saml(connection_id: str, *, state: str, response: str) -> None:
     _store(flow, answer)
 
 
+def tested_connection(state: str) -> str | None:
+    """The connection that an administrator is trying out with this flow; None for a real sign-in."""
+    with system_session() as db:
+        return db.scalar(select(SsoFlow.connection_id).where(SsoFlow.state_hash == hash_token(state), SsoFlow.is_test))
+
+
 def _same_browser(flow: SsoFlow, browser: str) -> None:
     """Otherwise an attacker could send someone a link that signs them in to the attacker's account."""
     if not browser or hash_token(browser) != flow.browser_hash:

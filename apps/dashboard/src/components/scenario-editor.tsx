@@ -35,7 +35,7 @@ function Fields({ defs, value, set }: { defs: FieldDef[]; value: Record<string, 
 const OP_LABELS: Record<string, string> = { eq: "equals", ne: "is not", lt: "less than", lte: "at most", gt: "more than", gte: "at least", contains: "contains", exists: "exists" };
 
 const LOCATORS: [keyof Target, string][] = [["role", "Role"], ["name", "Name"], ["label", "Label"], ["text", "Text"], ["test_id", "Test id"], ["css", "CSS selector"]];
-function TargetFields({ value, onChange, optional }: { value: Target | null | undefined; onChange: (t: Target | null) => void; optional: boolean }) {
+export function TargetFields({ value, onChange, optional }: { value: Target | null | undefined; onChange: (t: Target | null) => void; optional: boolean }) {
   return (
     <fieldset className="col-span-full rounded-md border border-line p-3">
       <legend className="px-1 text-muted">Element{optional && " (optional)"}. Role and name work best.</legend>
@@ -61,7 +61,7 @@ function CheckEditor({ value, onChange, onRemove, where }: { value: Assertion; o
   );
 }
 
-function Steps({ steps, onChange, name }: { steps: Step[]; onChange: (s: Step[]) => void; name: string }) {
+export function Steps({ steps, onChange, name }: { steps: Step[]; onChange: (s: Step[]) => void; name: string }) {
   const set = (i: number, s: Step) => onChange(steps.map((x, j) => (j === i ? s : x)));
   const move = (i: number, d: number) => { const c = [...steps]; [c[i], c[i + d]] = [c[i + d], c[i]]; onChange(c); };
   return (

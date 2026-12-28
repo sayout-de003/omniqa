@@ -5,7 +5,7 @@ import { download, useGet, useList } from "../api/hooks";
 import type { Environment, Ratio, Report, RunReport, TrendPoint } from "../api/types";
 import { Outcomes } from "../components/outcomes";
 import { useToast } from "../components/toast";
-import { Button, Code, ConfidenceTag, Empty, ListTable, Load, PageHeader, Panel, SelectField, SeverityTag, Stat, Stats, Status, Table, Tag, TextField, TextLink, Time } from "../components/ui";
+import { Button, ButtonLink, Code, ConfidenceTag, Empty, ListTable, Load, PageHeader, Panel, SelectField, SeverityTag, Stat, Stats, Status, Table, Tag, TextField, TextLink, Time } from "../components/ui";
 import { duration, num, words } from "../lib/format";
 import { useProjectId } from "./project";
 
@@ -17,7 +17,7 @@ export function Reports() {
   const reports = useList<Report>(ep.reports(id));
   return (
     <>
-      <PageHeader title="Reports" />
+      <PageHeader title="Reports" actions={<ButtonLink look="primary" to={`/projects/${id}/reports/period`}>Report for a period</ButtonLink>} />
       <div className="grid gap-4">
         <Panel title="Scenario outcomes by run" flush>
           <div className="grid gap-3 border-b border-line p-4 sm:grid-cols-3">
@@ -34,7 +34,7 @@ export function Reports() {
   );
 }
 
-const FORMATS = [["html", "HTML", "html"], ["csv", "CSV", "csv"], ["json", "JSON", "json"], ["junit", "JUnit", "xml"], ["sarif", "SARIF", "sarif"]] as const;
+const FORMATS = [["html", "HTML", "html"], ["csv", "CSV", "csv"], ["pdf", "PDF", "pdf"], ["json", "JSON", "json"], ["junit", "JUnit", "xml"], ["sarif", "SARIF", "sarif"]] as const;
 
 export function ReportDetail() {
   const { runId } = useParams();

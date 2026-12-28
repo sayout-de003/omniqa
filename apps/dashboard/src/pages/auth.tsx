@@ -1,11 +1,17 @@
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
-import { type ApiError, setCurrentOrg } from "../api/client";
+import { type ApiError, request, setCurrentOrg } from "../api/client";
 import { ep } from "../api/endpoints";
-import { useAction } from "../api/hooks";
+import { useAction, useTask } from "../api/hooks";
+import type { Me, MfaChallenge } from "../api/types";
+import { SecondFactor } from "../components/prove";
 import { Mark } from "../components/shell";
 import { Button, ButtonLink, FormError, Loading, TextField, TextLink } from "../components/ui";
 import { words } from "../lib/format";
+import { leave } from "../lib/leave";
+import { readPasskey } from "../lib/passkey";
+
+type User = Me["user"];
 
 function Frame({ title, intro, children, foot }: { title: string; intro?: string; children: ReactNode; foot?: ReactNode }) {
   useEffect(() => { document.title = `${title} · OmniQA`; }, [title]);
@@ -28,15 +34,70 @@ export const safeNext = (v: string | null) => (v && /^\/(?![/\\])/.test(v) ? v :
 const Email = ({ value, error }: { value?: string; error?: string }) => <TextField label="Email" name="email" type="email" autoComplete="email" required defaultValue={value} error={error} />;
 const NewPassword = ({ error }: { error?: string }) => <TextField label="New password" name="password" type="password" autoComplete="new-password" required minLength={12} hint="At least 12 characters." error={error} />;
 
+const ssoErrors: Record<string, string> = {
+  expired: "The sign-in took too long or was already used. Start again.",
+  wrong_browser: "The sign-in started in another browser. Start again in this one.",
+  provider_refused: "Your company’s sign-in page did not let you in.",
+  provider_unreachable: "Your company’s sign-in page cannot be reached right now.",
+  provider_error: "Your company’s sign-in page gave an answer that OmniQA cannot use.",
+  invalid_response: "The answer from your company’s sign-in page could not be trusted.",
+  not_fresh: "Your company’s sign-in page did not ask you to sign in again, so OmniQA could not confirm that it is you.",
+  no_email: "Your company’s sign-in page did not send an email address.",
+  email_not_verified: "Your company’s sign-in page does not confirm your email address.",
+  domain_not_verified: "Your email domain is not confirmed for this organization.",
+  disabled: "This company sign-in was turned off.",
+  removed: "You were removed from this organization.",
+  not_a_member: "You are not a member of this organization yet. Ask for an invitation.",
+  identity_conflict: "Your company account does not match the one OmniQA knows for this email address.",
+  plan_limit: "The organization has no free seats left.",
+  refused: "The organization did not let you in.",
+};
+export const ssoProblem = (code: string) => `${ssoErrors[code] ?? "The company sign-in did not work."} If it happens again, tell the people who manage OmniQA at your company. They can see the reason.`;
+
+/** Also at /login, where the company sign-in sends people when something went wrong. */
 export function SignIn() {
-  const next = safeNext(useSearchParams()[0].get("next"));
-  const a = useAction({ quiet: true, onSuccess: () => location.assign(next) });
+  const [params] = useSearchParams();
+  const next = safeNext(params.get("next"));
+  const failed = params.get("sso_error");
+  const [company, setCompany] = useState(false);
+  const [challenge, setChallenge] = useState<MfaChallenge | null>(null);
+  // Status 202: the password was right, and a second step is needed before there is a session.
+  const a = useAction<MfaChallenge | User>({ quiet: true, onSuccess: (r) => { if ("challenge" in r) setChallenge(r); else location.assign(next); } });
+  if (challenge) return <SecondStep challenge={challenge} next={next} restart={() => { a.reset(); setChallenge(null); }} />;
+  const problem = failed && !a.error && <p role="alert" className="mb-4 rounded-md border border-bad px-3 py-2 text-bad">{ssoProblem(failed)}</p>;
+  if (company) return <CompanySignIn next={next} back={() => setCompany(false)} problem={problem} />;
   return (
     <Frame title="Sign in" foot={<p>New here? <TextLink to={`/register?next=${encodeURIComponent(next)}`}>Create an account</TextLink></p>}>
+      {problem}
       <Form submit="Sign in" busy={a.isPending} error={a.error} onSubmit={(body) => a.mutate({ path: ep.login, body })}>
         <Email />
         <TextField label="Password" name="password" type="password" autoComplete="current-password" required />
         <TextLink to="/forgot-password">Forgot your password?</TextLink>
+      </Form>
+      <div className="mt-4 grid border-t border-line pt-4"><Button onClick={() => setCompany(true)}>Use your company sign-in</Button></div>
+    </Frame>
+  );
+}
+function SecondStep({ challenge: c, next, restart }: { challenge: MfaChallenge; next: string; restart: () => void }) {
+  const go = () => location.assign(next);
+  const code = useAction({ quiet: true, onSuccess: go });
+  const passkey = useTask(async () => request("POST", ep.mfaVerify, { challenge: c.challenge, passkey: await readPasskey(await request("POST", ep.mfaVerifyPasskeyOptions, { challenge: c.challenge })) }), { quiet: true, onSuccess: go });
+  const error = code.error ?? passkey.error;
+  return (
+    <Frame title="One more step" intro="Your password is right. Now show that it is you." foot={<Button look="quiet" onClick={restart}>Start again</Button>}>
+      {error?.code === "invalid_token" ? <div className="grid gap-4"><FormError error={error} /><Button look="primary" onClick={restart}>Back to sign in</Button></div>
+        : <SecondFactor submit="Sign in" code={c.methods.some((m) => m !== "passkey")} passkey={c.methods.includes("passkey")} busy={code.isPending || passkey.isPending} error={error}
+            onCode={(v) => { passkey.reset(); code.mutate({ path: ep.mfaVerify, body: { challenge: c.challenge, code: v } }); }} onPasskey={() => { code.reset(); passkey.mutate(undefined); }} />}
+    </Frame>
+  );
+}
+function CompanySignIn({ next, back, problem }: { next: string; back: () => void; problem: ReactNode }) {
+  const a = useAction<{ redirect_url: string }>({ quiet: true, onSuccess: (r) => leave(r.redirect_url) });
+  return (
+    <Frame title="Company sign-in" intro="Your organization’s own sign-in page opens next." foot={<Button look="quiet" onClick={back}>Use a password instead</Button>}>
+      {!a.error && problem}
+      <Form submit="Continue" busy={a.isPending} error={a.error} onSubmit={({ email }) => a.mutate({ path: ep.ssoStart, body: { email, redirect_to: next } })}>
+        <TextField label="Work email" name="email" type="email" autoComplete="email" required error={a.error?.fields.email} />
       </Form>
     </Frame>
   );

@@ -6,10 +6,12 @@ import { ep } from "../api/endpoints";
 import { refresh, useAction, useCan, useGet, useList } from "../api/hooks";
 import type { Evidence, Execution, Finding, Run, RunEvent } from "../api/types";
 import { EvidenceList, EvidenceView } from "../components/evidence";
+import { CheckResults } from "../components/check-results";
 import { StartRun } from "../components/start-run";
-import { AiTag, Button, ButtonLink, Code, Confirm, ConfidenceTag, Dialog, Empty, EvidenceLevelTag, Facts, ListTable, Load, More, PageHeader, Panel, SelectField, SeverityTag, Stat, Stats, Status, Tag, TextLink, Time } from "../components/ui";
+import { AiTag, Button, ButtonLink, Code, Confirm, ConfidenceTag, Dialog, Empty, EvidenceLevelTag, Facts, ListTable, Load, More, PageHeader, Panel, SelectField, SeverityTag, Stat, Stats, Status, Table, Tag, TextLink, Time } from "../components/ui";
 import { duration, num, words } from "../lib/format";
 import { useProjectId } from "./project";
+import { Pictures } from "./visual";
 
 export const isOver = (status: string) => ["completed", "partial", "failed", "cancelled"].includes(status);
 const statuses = ["queued", "analyzing", "discovering", "planning", "running", "investigating", "completed", "partial", "failed", "cancelled"];
@@ -21,7 +23,7 @@ export function Runs() {
   const q = useList<Run>(ep.runs(id), { status }, { every: 10_000 });
   return (
     <>
-      <PageHeader title="Test runs" actions={<StartRun projectId={id} />} />
+      <PageHeader title="Test runs" actions={<><ButtonLink to={`/projects/${id}/visual`}>Visual baselines</ButtonLink><StartRun projectId={id} /></>} />
       <Panel flush>
         <div className="border-b border-line p-4"><SelectField className="max-w-56" label="Status" value={status} onChange={(e) => setParams(e.target.value ? { status: e.target.value } : {})}><option value="">All</option>{statuses.map((s) => <option key={s} value={s}>{words(s)}</option>)}</SelectField></div>
         <ListTable q={q} label="Test runs" empty={<Empty title="No runs">{status ? "No run has this status." : "Start one to explore and test the application."}</Empty>} columns={[
@@ -73,6 +75,16 @@ export function RunDetail() {
   return <Load q={q}>{(r) => <RunView run={r} projectId={projectId} />}</Load>;
 }
 
+type RunTab = "results" | "findings" | "pictures" | "evidence";
+const tabs: RunTab[] = ["results", "findings", "pictures", "evidence"];
+const browserNames: Record<string, string> = { firefox: "Firefox", webkit: "WebKit (Safari)" };
+/** The same scenarios in other browsers. Each count is what that browser gave. */
+const BrowserComparison = ({ counts }: { counts: NonNullable<Run["summary"]["compatibility"]> }) => (
+  <Panel title="Other browsers" flush><Table label="Other browsers" rows={Object.entries(counts).map(([id, c]) => ({ id, ...c }))} columns={[
+    { head: "Browser", cell: (b) => browserNames[b.id] ?? words(b.id) }, { head: "Passed", right: true, cell: (b) => num(b.passed) }, { head: "Failed", right: true, cell: (b) => num(b.failed) }, { head: "Not evaluated", right: true, cell: (b) => num(b.not_evaluated) },
+  ]} /><p className="border-t border-line p-4 text-muted">Problems that only one browser has are under Findings.</p></Panel>
+);
+
 function RunView({ run, projectId }: { run: Run; projectId: string }) {
   const can = useCan();
   const live = useRunEvents(run.id);
@@ -80,7 +92,7 @@ function RunView({ run, projectId }: { run: Run; projectId: string }) {
   const go = (a: "pause" | "resume" | "cancel" | "approve") => act.mutate({ path: ep.runAction(run.id, a) });
   const over = isOver(run.status);
   const s = run.summary.executions;
-  const [tab, setTab] = useState<"results" | "evidence" | "findings">("results");
+  const [tab, setTab] = useState<RunTab>(run.kind === "checks" ? "findings" : "results");
   const paused = run.pause_requested || run.status === "paused";
   return (
     <>
@@ -89,24 +101,26 @@ function RunView({ run, projectId }: { run: Run; projectId: string }) {
         actions={<>{over && can("reports:read") && <ButtonLink to={`/projects/${projectId}/reports/${run.id}`}>Open report</ButtonLink>}{!over && can("runs:execute") && <>
           {!run.needs_approval && <Button busy={act.isPending} disabled={run.cancel_requested} onClick={() => go(paused ? "resume" : "pause")}>{paused ? "Resume" : "Pause"}</Button>}
           <Button look="danger" busy={act.isPending} disabled={run.cancel_requested} onClick={() => go("cancel")}>{run.cancel_requested ? "Stopping…" : "Stop run"}</Button></>}</>} />
-      {run.needs_approval && <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warn bg-panel p-4"><p><strong>This run needs approval.</strong> {Array.isArray(run.config.approval_reasons) ? run.config.approval_reasons.map((x) => words(String(x))).join(". ") : "It targets production or may change data."}</p>
+      {run.needs_approval && <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warn bg-panel p-4"><div><strong>This run needs approval.</strong>{Array.isArray(run.config.approval_reasons) ? <ul className="list-disc pl-5">{run.config.approval_reasons.map((x) => <li key={String(x)}>{String(x)}</li>)}</ul> : " It targets production or may change data."}</div>
         {can("runs:approve_sensitive") && <Confirm look="primary" label="Approve run" title="Approve this run?" confirm="Approve run" text="It starts right away in the chosen environment. Your name is recorded." onConfirm={() => go("approve")} />}</div>}
       {run.status_detail && <p className="mb-4">{run.status_detail}</p>}
       {run.status === "partial" && <p className="mb-4 rounded-lg border border-warn p-3">Part of this run could not be completed, so its results do not cover everything that was planned.</p>}
       {!!run.summary.problems?.length && <ul className="mb-4 list-disc pl-5">{run.summary.problems.map((x) => <li key={x}>{x}</li>)}</ul>}
-      <Stats>
+      {run.kind !== "checks" && <Stats>
         <Stat label="Passed" value={num(s?.passed)} /><Stat label="Failed" value={num(s?.failed)} note="A failed check. See findings for actual defects." />
         <Stat label="Blocked" value={num(s?.blocked)} note="Could not be checked. Not a pass." /><Stat label="Flaky" value={num(s?.flaky)} note="Failed once, then passed." />
-      </Stats>
+      </Stats>}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="grid content-start gap-4">
           {run.gate.passed != null && <Panel title="Quality gate"><p className="mb-2"><GateStatus run={run} /></p><ul className="grid gap-1">{run.gate.rules?.map((r, i) => <li key={i}><Status value={r.passed ? "passed" : "failed"} label={r.description} />{!r.passed && r.detail && <span className="text-muted">: {r.detail}</span>}</li>)}</ul></Panel>}
+          {!!run.summary.checks && <CheckResults runId={run.id} live={!over} />}
+          {!!run.summary.compatibility && <BrowserComparison counts={run.summary.compatibility} />}
           <Panel flush>
-            <div role="tablist" aria-label="Run details" className="flex gap-1 overflow-x-auto border-b border-line px-2">{(["results", "evidence", "findings"] as const).map((t, i, all) => (
+            <div role="tablist" aria-label="Run details" className="flex gap-1 overflow-x-auto border-b border-line px-2">{tabs.map((t, i, all) => (
               <button key={t} role="tab" id={`tab-${t}`} aria-selected={tab === t} aria-controls="run-panel" tabIndex={tab === t ? 0 : -1} onClick={() => setTab(t)}
                 onKeyDown={(e) => { const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (d) { const n = all[(i + d + all.length) % all.length]; setTab(n); document.getElementById(`tab-${n}`)?.focus(); } }}
                 className={`-mb-px border-b-2 px-3 py-2.5 -outline-offset-2 ${tab === t ? "border-accent font-medium" : "border-transparent text-muted"}`}>{words(t)}</button>))}</div>
-            <div role="tabpanel" id="run-panel" aria-labelledby={`tab-${tab}`}>{tab === "results" ? <Results run={run} projectId={projectId} /> : tab === "evidence" ? <RunEvidence run={run} /> : <RunFindings run={run} projectId={projectId} />}</div>
+            <div role="tabpanel" id="run-panel" aria-labelledby={`tab-${tab}`}>{tab === "results" ? <Results run={run} projectId={projectId} /> : tab === "evidence" ? <RunEvidence run={run} /> : tab === "pictures" ? <Pictures run={run} /> : <RunFindings run={run} projectId={projectId} />}</div>
           </Panel>
         </div>
         <Timeline {...live} />
@@ -115,13 +129,18 @@ function RunView({ run, projectId }: { run: Run; projectId: string }) {
   );
 }
 
+const purpose = (p: string) => {
+  const [kind, browser] = p.split(":");
+  if (browser) return `In ${browserNames[browser] ?? words(browser)}`;
+  return kind === "reproduce" ? "Repeat of a failure" : "Fix check";
+};
 function Results({ run, projectId }: { run: Run; projectId: string }) {
   const [open, setOpen] = useState<Execution | null>(null);
   const q = useList<Execution>(ep.runResults(run.id));
   return (
     <>
       <ListTable q={q} label="Scenario results" empty={<Empty title={isOver(run.status) ? "No scenario was executed" : "No results yet"} />} columns={[
-        { head: "Scenario", wide: true, cell: (e) => <><button className="text-left text-accent underline underline-offset-2" onClick={() => setOpen(e)}>{e.scenario_title}</button><p className="flex gap-1">{e.purpose !== "test" && <Tag>{e.purpose === "reproduce" ? "Repeat of a failure" : "Fix check"}</Tag>}{e.quarantined && <Tag>Quarantined</Tag>}</p></> },
+        { head: "Scenario", wide: true, cell: (e) => <><button className="text-left text-accent underline underline-offset-2" onClick={() => setOpen(e)}>{e.scenario_title}</button><p className="flex gap-1">{e.purpose !== "test" && <Tag>{purpose(e.purpose)}</Tag>}{e.quarantined && <Tag>Quarantined</Tag>}</p></> },
         { head: "Result", cell: (e) => <><Status value={e.status} />{e.flaky && <><br /><Tag>Flaky</Tag></>}</> },
         { head: "Cause", cell: (e) => words(e.failure_classification) }, { head: "Time", cell: (e) => duration(e.started_at, e.finished_at) },
       ]} />

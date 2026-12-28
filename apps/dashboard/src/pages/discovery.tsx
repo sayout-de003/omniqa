@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { ep } from "../api/endpoints";
 import { useAction, useCan, useGet, useList } from "../api/hooks";
-import type { Coverage, Environment, Feature } from "../api/types";
+import type { Coverage, Feature } from "../api/types";
+import { StartRun } from "../components/start-run";
 import { Button, ConfidenceTag, Dialog, Empty, Failed, Field, FormError, ListTable, Loading, PageHeader, Panel, SelectField, Status, Table, Tag, TextArea, TextField, TextLink, Time, control } from "../components/ui";
 import { num, plural, words } from "../lib/format";
+import { asTree } from "../lib/values";
 import { useProjectId } from "./project";
 
 export function CoverageView({ coverage: c }: { coverage: Coverage }) {
@@ -34,18 +36,19 @@ export function Discovery() {
   const [picked, setPicked] = useState<string[]>([]);
   const [editing, setEditing] = useState<Feature | null>(null);
   const [merging, setMerging] = useState(false);
-  const q = useList<Feature>(ep.features(id), { review: filter.review, status: filter.status, q: filter.q });
+  const q = useList<Feature>(ep.features(id), { review: filter.review, status: filter.status, q: filter.q, limit: 200 });
   const coverage = useGet<Coverage>(ep.coverage(id));
-  const envs = useList<Environment>(ep.environments(id));
-  const start = useAction({ done: "Discovery started. Follow it under Test runs." });
   const patch = useAction();
   const edit = can("projects:write");
   const review = (f: Feature, r: Feature["review"]) => patch.mutate({ method: "PATCH", path: ep.feature(id, f.id), body: { review: r } });
+  const tree = asTree(q.items);
+  const depth = new Map(tree.map((t) => [t.item.id, t.depth]));
+  const name = new Map(q.items.map((f) => [f.id, f.name]));
   const selected = q.items.filter((f) => picked.includes(f.id));
   return (
     <>
       <PageHeader title="Discovery" meta="What OmniQA has found in this application, and where it saw it."
-        actions={can("runs:execute") && <Button look="primary" busy={start.isPending} disabled={!envs.items.length} onClick={() => start.mutate({ path: ep.discovery(id), body: { environment_id: envs.items[0].id } })}>Discover now</Button>} />
+        actions={<StartRun projectId={id} kind="discovery" label="Discover" />} />
       <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,1fr)]">
         <Panel title="Features" flush actions={selected.length > 1 && edit && <Button onClick={() => setMerging(true)}>Merge {selected.length} features</Button>}>
           <div className="grid gap-3 border-b border-line p-4 sm:grid-cols-3">
@@ -53,9 +56,9 @@ export function Discovery() {
             <SelectField label="Review" value={filter.review} onChange={(e) => setFilter({ ...filter, review: e.target.value })}><option value="">All</option>{["pending", "approved", "excluded", "merged"].map((x) => <option key={x} value={x}>{words(x)}</option>)}</SelectField>
             <SelectField label="Status" value={filter.status} onChange={(e) => setFilter({ ...filter, status: e.target.value })}><option value="">All</option>{["observed", "inferred", "needs_validation", "verified", "rejected"].map((x) => <option key={x} value={x}>{words(x)}</option>)}</SelectField>
           </div>
-          <ListTable q={q} label="Features" empty={<Empty title="No features found">{Object.values(filter).some(Boolean) ? "Nothing matches these filters." : "Start a discovery to map the application."}</Empty>} columns={[
+          <ListTable q={{ ...q, items: tree.map((t) => t.item) }} label="Features" empty={<Empty title="No features found">{Object.values(filter).some(Boolean) ? "Nothing matches these filters." : "Start a discovery to map the application."}</Empty>} columns={[
             ...(edit ? [{ head: "Select", cell: (f: Feature) => <input type="checkbox" className="size-4 accent-accent" aria-label={`Select ${f.name}`} checked={picked.includes(f.id)} onChange={(e) => setPicked(e.target.checked ? [...picked, f.id] : picked.filter((x) => x !== f.id))} /> }] : []),
-            { head: "Feature", wide: true, cell: (f) => <>{f.name}{f.description && <p className="text-muted">{f.description}</p>}<TextLink className="text-xs" to={`../graph?feature=${f.id}`}>Show in architecture</TextLink></> },
+            { head: "Feature", wide: true, cell: (f) => <div className={depth.get(f.id) ? "border-l-2 border-line pl-3" : undefined} style={{ marginLeft: `${Math.max(0, (depth.get(f.id) ?? 0) - 0.5) * 1.5}rem` }}>{depth.get(f.id) ? <span className="sr-only">Part of {name.get(f.parent_id!)}: </span> : null}{f.name}{f.description && <p className="text-muted">{f.description}</p>}<TextLink className="text-xs" to={`../graph?feature=${f.id}`}>Show in architecture</TextLink></div> },
             { head: "Seen in", cell: (f) => <span className="flex gap-1">{f.sources.map((s) => <Tag key={s}>{s === "llm" ? "AI" : words(s)}</Tag>)}</span> },
             { head: "Confidence", cell: (f) => <ConfidenceTag value={f.confidence} /> }, { head: "Status", cell: (f) => <Status value={f.status} /> },
             { head: "Roles", cell: (f) => f.roles.join(", ") || "–" }, { head: "Last seen", cell: (f) => <Time value={f.last_observed_at} /> },

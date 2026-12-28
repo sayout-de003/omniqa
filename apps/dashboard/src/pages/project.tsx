@@ -163,22 +163,27 @@ function QualityGate({ projectId }: { projectId: string }) {
   const q = useGet<GatePolicy>(ep.qualityGate(projectId));
   const envs = useList<Environment>(ep.environments(projectId));
   const save = useAction({ quiet: true, done: "Quality gate saved" });
+  const [pulls, setPulls] = useState<boolean | null>(null);
   const optional = (v: FormDataEntryValue | null) => (v ? Number(v) : null);
   return (
     <Panel title="Quality gate"><Load q={q}>{(g) => (
       <form className="grid gap-4" onSubmit={(e) => {
         e.preventDefault();
         const f = new FormData(e.currentTarget);
-        save.mutate({ method: "PUT", path: ep.qualityGate(projectId), body: { ...Object.fromEntries(rules.map(([k]) => [k, f.has(k)])), max_open_high_findings: optional(f.get("max")), min_feature_coverage_percent: optional(f.get("min")), environment_id: f.get("environment_id") || null, triggers: { pull_request: f.has("pull_request"), commit: f.has("commit") } } });
+        save.mutate({ method: "PUT", path: ep.qualityGate(projectId), body: { ...Object.fromEntries(rules.map(([k]) => [k, f.has(k)])), max_open_high_findings: optional(f.get("max")), min_feature_coverage_percent: optional(f.get("min")), environment_id: f.get("environment_id") || null, triggers: { pull_request: f.has("pull_request"), fork_pull_request: f.has("fork_pull_request"), commit: f.has("commit"), deployment: f.has("deployment") } } });
       }}>
-        <p className="text-muted">A run fails its check on GitHub when a selected rule is not met.</p>
+        <p className="text-muted">A run fails its check on GitHub, GitLab or Bitbucket when a selected rule is not met.</p>
         <div>{rules.map(([k, l]) => <Check key={k} name={k} label={l} defaultChecked={Boolean(g[k])} />)}</div>
         <div className="grid gap-4 sm:grid-cols-2">
           <TextField label="Most open high-severity findings" name="max" type="number" min={0} defaultValue={g.max_open_high_findings ?? ""} placeholder="No limit" />
           <TextField label="Least features exercised, in percent" name="min" type="number" min={0} max={100} defaultValue={g.min_feature_coverage_percent ?? ""} placeholder="No limit" />
-          <SelectField key={envs.items.length} label="Environment for GitHub runs" name="environment_id" defaultValue={g.environment_id ?? ""}><option value="">Not chosen</option>{envs.items.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}</SelectField>
+          <SelectField key={envs.items.length} label="Environment for these runs" name="environment_id" defaultValue={g.environment_id ?? ""}><option value="">Not chosen</option>{envs.items.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}</SelectField>
         </div>
-        <div><Check name="pull_request" label="Run on pull requests" defaultChecked={g.triggers.pull_request} /><Check name="commit" label="Run on pushed commits" defaultChecked={g.triggers.commit} /></div>
+        <fieldset><legend className="font-medium">Start a run</legend>
+          <Check name="pull_request" label="For pull requests and merge requests" checked={pulls ?? g.triggers.pull_request} onChange={(e) => setPulls(e.target.checked)} />
+          <Check name="fork_pull_request" label="Also for pull requests from forks" defaultChecked={g.triggers.fork_pull_request} disabled={!(pulls ?? g.triggers.pull_request)} hint="Anyone can open one, so each run waits until a person approves it. It gets no test accounts, and OmniQA never fetches the fork’s code." />
+          <Check name="commit" label="For pushed commits" defaultChecked={g.triggers.commit} />
+          <Check name="deployment" label="After a deployment" defaultChecked={g.triggers.deployment} hint="When your code host reports one for an environment with the same name or address." /></fieldset>
         <FormError error={save.error} />
         {can && <div><Button type="submit" look="primary" busy={save.isPending}>Save quality gate</Button></div>}
       </form>)}</Load></Panel>

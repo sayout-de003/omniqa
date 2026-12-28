@@ -43,3 +43,7 @@ export function words(v: string | null | undefined) {
 
 export const inr = (paise: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(paise / 100);
 export const lines = (v: string) => v.split("\n").map((x) => x.trim()).filter(Boolean);
+
+/** Usage meters: browser_seconds -> "Browser", in minutes. */
+export const amount = (meter: string, v: number) => (meter.endsWith("bytes") ? bytes(v) : meter.endsWith("seconds") ? `${num(Math.round(v / 6) / 10)} min` : num(Math.round(v)));
+export const meterName = (meter: string) => words(meter.replace(/_(seconds|bytes)$/, "")).replace("Llm", "AI").replace("Api", "API");

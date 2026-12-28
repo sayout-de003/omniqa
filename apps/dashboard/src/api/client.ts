@@ -53,7 +53,32 @@ async function toError(r: Response): Promise<ApiError> {
   );
 }
 
+/** Set while someone is signed in. `confirm` asks them to prove who they are and answers whether they did.
+ *  `refused` hears that this session may not enter, or no longer exists. */
+export type Guard = { confirm: () => Promise<boolean>; refused: (e: ApiError) => void };
+let guard: Guard | null = null;
+let confirming: Promise<boolean> | null = null;
+export function setGuard(g: Guard | null) { guard = g; }
+
+const refusals = ["mfa_required", "sso_required", "ip_not_allowed"];
+const isRefusal = (e: ApiError) => e.status === 401 || (e.status === 403 && refusals.includes(e.code));
+
+/** A call that needs a fresh proof of identity asks for it once, and is then sent again unchanged. */
 export async function send(path: string, init: RequestInit = {}, params?: Params): Promise<Response> {
+  try {
+    return await once(path, init, params);
+  } catch (e) {
+    if (!(e instanceof ApiError) || !guard) throw e;
+    if (isRefusal(e) && !path.startsWith("/auth/")) guard.refused(e);
+    if (e.status !== 403 || e.code !== "step_up_required") throw e;
+    // Several calls can wait for the same answer.
+    confirming ??= guard.confirm().finally(() => { confirming = null; });
+    if (!(await confirming)) throw new ApiError(403, "step_up_cancelled", "Nothing was changed, because you did not confirm that it is you.");
+    return once(path, init, params);
+  }
+}
+
+async function once(path: string, init: RequestInit, params?: Params): Promise<Response> {
   const headers = new Headers(init.headers);
   if (orgId) headers.set("X-Organization-Id", orgId);
   if (init.method && init.method !== "GET") headers.set("X-OmniQA-CSRF", "1");

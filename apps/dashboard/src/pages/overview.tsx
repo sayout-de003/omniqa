@@ -1,9 +1,9 @@
 import { ep } from "../api/endpoints";
 import { useCan, useGet, useList, useSession } from "../api/hooks";
-import type { Agent, AuditEvent, Project, Usage } from "../api/types";
+import type { Agent, AuditEvent, Project, Subscription, Usage } from "../api/types";
 import { ButtonLink, Empty, ListTable, Load, PageHeader, Panel, Status, Tag, TextLink, Time } from "../components/ui";
 import { words } from "../lib/format";
-import { UsageMeters } from "./settings";
+import { Overdue, UsageMeters } from "./billing";
 
 export function Overview() {
   const { org } = useSession();
@@ -11,10 +11,12 @@ export function Overview() {
   const projects = useList<Project>(ep.projects, { limit: 20 });
   const agents = useList<Agent>(ep.agents, { limit: 20 }, { every: 30_000 });
   const usage = useGet<Usage>(can("billing:read") ? ep.usage : null);
+  const sub = useGet<Subscription>(can("billing:read") ? ep.subscription : null);
   const audit = useList<AuditEvent>(can("audit:read") ? ep.audit(org.id) : null, { limit: 10 });
   return (
     <>
       <PageHeader title={org.name} actions={can("projects:write") && <ButtonLink look="primary" to="/projects?new=1">New project</ButtonLink>} />
+      {sub.data && <Overdue sub={sub.data} className="mb-4" link />}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <div className="grid content-start gap-4">
           <Panel title="Projects" flush actions={<TextLink to="/projects">All projects</TextLink>}>

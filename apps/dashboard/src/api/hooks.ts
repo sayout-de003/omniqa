@@ -2,6 +2,7 @@ import { type QueryClient, useInfiniteQuery, useMutation, useQuery, useQueryClie
 import { createContext, useContext, useEffect, useState } from "react";
 import { useToast } from "../components/toast";
 import { ApiError, currentOrg, type Params, request, send } from "./client";
+import { ep } from "./endpoints";
 import type { Me, OrgAccess, Page } from "./types";
 
 // The organization is part of every key: switching must never show another tenant's cached data.
@@ -38,12 +39,15 @@ export const asList = <T,>(q: { data: T[] | undefined; error: ApiError | null; i
 
 type Call = { method?: "POST" | "PATCH" | "PUT" | "DELETE"; path: string; body?: unknown; headers?: Record<string, string> };
 
-/** A write. Refreshes everything on screen afterwards, and reports failure in a toast unless `quiet`. */
-export function useAction<T = unknown>(opts: { done?: string; quiet?: boolean; onSuccess?: (v: T) => void } = {}) {
+type Outcome<T> = { done?: string; quiet?: boolean; onSuccess?: (v: T) => void };
+
+/** Something a person starts. Refreshes everything on screen afterwards, and reports failure in a toast unless `quiet`. */
+export function useTask<V, T>(run: (v: V) => Promise<T>, opts: Outcome<T> = {}) {
   const client = useQueryClient();
   const toast = useToast();
-  return useMutation<T, ApiError, Call>({
-    mutationFn: (c) => request<T>(c.method ?? "POST", c.path, c.body, undefined, c.headers),
+  return useMutation<T, ApiError, V>({
+    mutationFn: run,
+    gcTime: 0, // passwords go in and one-time secrets come out: neither stays in the cache
     onSuccess: (v) => {
       void refresh(client);
       if (opts.done) toast(opts.done);
@@ -52,6 +56,9 @@ export function useAction<T = unknown>(opts: { done?: string; quiet?: boolean; o
     onError: (e) => { if (!opts.quiet) toast(e.message, "bad"); },
   });
 }
+/** One write to the API. */
+export const useAction = <T = unknown,>(opts: Outcome<T> = {}) =>
+  useTask<Call, T>((c) => request<T>(c.method ?? "POST", c.path, c.body, undefined, c.headers), opts);
 
 export const SessionContext = createContext<{ me: Me; org: OrgAccess } | null>(null);
 export function useSession() {
@@ -63,6 +70,13 @@ export function useSession() {
 export function useCan() {
   const { org } = useSession();
   return (permission: string) => org.permissions.includes(permission);
+}
+
+/** For what only someone with every permission may do, such as deciding how people sign in. */
+export function useCanEverything() {
+  const can = useCan();
+  const all = useGet<Record<string, string>>(ep.permissions);
+  return all.data && Object.keys(all.data).every(can); // undefined until it is known
 }
 
 /** Loads bytes with the organization header, which <img src> cannot send. */

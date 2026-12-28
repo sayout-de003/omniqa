@@ -4,6 +4,7 @@ import { ep } from "../api/endpoints";
 import { useAction, useCan, useGet, useList, useSession } from "../api/hooks";
 import type { Finding, Member, Repair, SourceRef } from "../api/types";
 import { EvidenceList } from "../components/evidence";
+import { Issues } from "../components/issues";
 import { AiTag, Button, Code, ConfidenceTag, Dialog, Empty, EvidenceLevelTag, Facts, FormError, ListTable, Load, PageHeader, Panel, Pre, SelectField, SeverityTag, Status, TextArea, TextField, TextLink, Time } from "../components/ui";
 import { num, words } from "../lib/format";
 import { useProjectId } from "./project";
@@ -103,6 +104,7 @@ function View({ f }: { f: Finding }) {
             <SelectField label="Severity" value={f.severity} disabled={act.isPending} onChange={(e) => patch({ severity: e.target.value as Finding["severity"] })}>{LEVELS.map((s) => <option key={s} value={s}>{words(s)}</option>)}</SelectField>
             <SelectField label="Assigned to" value={f.assignee_id ?? ""} disabled={act.isPending} onChange={(e) => patch({ assignee_id: e.target.value || null })}><option value="">Nobody</option>{members.items.map((m) => <option key={m.user_id} value={m.user_id}>{m.name || m.email}</option>)}</SelectField>
             <p className="text-xs text-muted">“Verified fixed” is only set after OmniQA tests it again.</p></div></Panel>}
+          <Issues findingId={f.id} write={write} />
         </div>
       </div>
       <Dialog title="Dismiss this finding" open={dismissing} onClose={() => setDismissing(false)}>

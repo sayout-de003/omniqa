@@ -341,9 +341,11 @@ def _to_dashboard(path: str) -> RedirectResponse:
     return response
 
 
-def _refused(e: SsoError) -> RedirectResponse:
-    """The browser learns the code only. The reason is in the connection's last_error."""
-    response = _to_dashboard("/login?" + urlencode({"sso_error": e.code}))
+def _refused(e: SsoError, state: str) -> RedirectResponse:
+    """The browser learns the code only. The reason is in the connection's last_error, where a test leads back to."""
+    tested = service.tested_connection(state)
+    response = _to_dashboard("/settings/organization?" + urlencode({"sso_test": "failed", "connection": tested}) if tested
+                             else "/login?" + urlencode({"sso_error": e.code}))
     response.delete_cookie(service.FLOW_COOKIE, path=service.API)
     return response
 
@@ -380,7 +382,7 @@ def oidc_callback(connection_id: str, request: Request, state: Annotated[str, Qu
                             browser=request.cookies.get(service.FLOW_COOKIE, ""))
         return _finish(request, state)
     except SsoError as e:
-        return _refused(e)
+        return _refused(e, state)
 
 
 @router.post("/auth/sso/saml/{connection_id}/acs", include_in_schema=False)
@@ -390,7 +392,7 @@ def saml_acs(connection_id: str, request: Request, SAMLResponse: Annotated[str, 
     try:
         service.answer_saml(connection_id, state=RelayState, response=SAMLResponse)
     except SsoError as e:
-        return _refused(e)
+        return _refused(e, RelayState)
     return _to_dashboard(f"{service.API}/complete?" + urlencode({"state": RelayState}))
 
 
@@ -399,7 +401,7 @@ def complete(request: Request, state: Annotated[str, Query(max_length=200)] = ""
     try:
         return _finish(request, state)
     except SsoError as e:
-        return _refused(e)
+        return _refused(e, state)
 
 
 @router.get("/auth/sso/saml/{connection_id}/metadata", response_class=Response)

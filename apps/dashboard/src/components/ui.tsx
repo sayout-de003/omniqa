@@ -73,10 +73,10 @@ type Tone = "good" | "bad" | "warn" | "info" | "none";
 const toneText: Record<Tone, string> = { good: "text-good", bad: "text-bad", warn: "text-warn", info: "text-info", none: "text-muted" };
 const toneIcon: Record<Tone, string> = { good: "✓", bad: "✕", warn: "!", info: "◔", none: "○" };
 const tones: Record<string, Tone> = {
-  passed: "good", completed: "good", ready: "good", connected: "good", verified: "good", verified_fixed: "good", approved: "good", merged: "good", active: "good",
+  passed: "good", completed: "good", ready: "good", connected: "good", verified: "good", verified_fixed: "good", approved: "good", merged: "good", active: "good", delivered: "good", sent: "good", paid: "good",
   failed: "bad", verification_failed: "bad", confirmed_bug: "bad", dead: "bad", rejected: "bad", unreachable: "bad", expired_credentials: "bad", insufficient_permissions: "bad", revoked_access: "bad",
   partial: "warn", blocked: "warn", paused: "warn", flaky_test: "warn", needs_validation: "warn", potential_bug: "warn", regression: "bad", security_vulnerability: "bad",
-  queued: "info", running: "info", analyzing: "info", discovering: "info", planning: "info", investigating: "info", validating: "info", verifying: "info", drafting: "info", observed: "info", pr_open: "info", proposed: "info", leased: "info",
+  queued: "info", running: "info", analyzing: "info", discovering: "info", planning: "info", investigating: "info", validating: "info", verifying: "info", drafting: "info", observed: "info", pr_open: "info", proposed: "info", leased: "info", pending: "info",
 };
 /** Icon and word together, so state never depends on color. */
 export function Status({ value, label }: { value: string; label?: string }) {
@@ -252,6 +252,20 @@ export function Confirm({ label, title, text, confirm, onConfirm, busy, look = "
     </>
   );
 }
+/** A value to enter somewhere else, such as a DNS record. Not for secrets: those use SecretOnce. */
+export function CopyValue({ label, value }: { label: string; value: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div className="min-w-0"><p className="text-xs text-muted">{label}</p><Code>{value}</Code></div>
+      <Button look="quiet" aria-label={`Copy ${label.toLowerCase()}`} onClick={() => navigator.clipboard.writeText(value).then(() => setCopied(true))}>{copied ? "Copied" : "Copy"}</Button>
+    </div>
+  );
+}
+/** A message above a form or a page: what is wrong, or what to know first. */
+export const Note = ({ tone = "warn", children }: { tone?: "warn" | "bad" | "good"; children: ReactNode }) => (
+  <div role={tone === "bad" ? "alert" : "note"} className={cx("rounded-lg border bg-panel p-3", { warn: "border-warn", bad: "border-bad", good: "border-good" }[tone])}>{children}</div>
+);
 /** Shows a secret once. */
 export function SecretOnce({ value, note }: { value: string; note: string }) {
   const [copied, setCopied] = useState(false);

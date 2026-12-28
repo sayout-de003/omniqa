@@ -10,8 +10,11 @@ export type Call = { method: string; path: string; headers: Headers; body: unkno
 
 export const me = {
   user: { id: "user_1", email: "a@example.com", name: "Ada", email_verified_at: "2026-01-01T00:00:00Z" },
-  organizations: [{ id: "org_1", name: "Acme", slug: "acme", role: "owner", permissions: ["org:read", "projects:read", "projects:write", "scenarios:write", "scenarios:approve", "runs:execute", "findings:write", "repairs:propose", "repairs:approve", "reports:read"] }],
+  session: { method: "password", limited_to_organization_id: null, mfa: false, step_up_until: null },
+  organizations: [{ id: "org_1", name: "Acme", slug: "acme", role: "owner", access: "ok", permissions: ["org:read", "projects:read", "projects:write", "scenarios:write", "scenarios:approve", "runs:execute", "findings:write", "repairs:propose", "repairs:approve", "reports:read"] }],
 };
+/** The signed-in person with exactly these permissions, and other changes to the session or the organization. */
+export const meWith = (permissions: string[], org: object = {}, session: object = {}) => ({ ...me, session: { ...me.session, ...session }, organizations: [{ ...me.organizations[0], permissions, ...org }] });
 export const page = (...items: unknown[]) => ({ items, next_cursor: null });
 export const project = { id: "p1", workspace_id: "ws", name: "Shop", description: "", state: "ready", autonomy: "test", budgets: {}, quality_gate: {}, exclude_patterns: [], archived_at: null, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" };
 
