@@ -1,0 +1,6 @@
+<dl>
+  <dt>Items</dt><dd>{{ cart.subtotal | money }}</dd>
+  {% if cart.coupon %}<dt>Coupon {{ cart.coupon }}</dt><dd>-{{ cart.discount | money }}</dd>{% endif %}
+  <dt>Shipping</dt><dd>{{ cart.shipping | money if cart.shipping else "Free" }}</dd>
+  <dt>Total</dt><dd><strong>{{ cart.total | money }}</strong></dd>
+</dl>

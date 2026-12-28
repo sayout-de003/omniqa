@@ -26,6 +26,11 @@ class ProjectWeek(BaseModel):
     verified_fixed: int
     open_findings: dict[str, int] = Field(description="By severity, as of now")
     repairs_merged: int
+    assessed: bool = Field(description="A run of this week has a quality assessment")
+    quality_index: float | None = Field(description="Of the last one. None = not assessed, or too little was tested")
+    previous_quality_index: float | None
+    quality_coverage: float | None = Field(description="0 to 1")
+    ready: bool | None = Field(description="None = not known, which is not ready")
 
 
 class WeekSummary(BaseModel):

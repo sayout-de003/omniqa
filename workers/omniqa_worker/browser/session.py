@@ -22,12 +22,13 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from ..common import absolute, route_of
-from ..errors import DeadlineExceeded, EnvironmentFailure, InfrastructureError, PolicyBlocked
+from ..errors import DeadlineExceeded, EnvironmentFailure, InfrastructureError, PolicyBlocked, TestDefect
 from ..http_client import HttpResult
 from ..proxy import HEADER
 from ..runtime import JobContext
 from .dom import EFFECTS, FINGERPRINT
 from .downloads import SizeGuard
+from .network import Traffic
 
 SENSITIVE = ("input[type=password], input[autocomplete$='-password' i], input[autocomplete='one-time-code'], "
              "input[name*='passw' i], input[id*='passw' i], input[name*='secret' i], input[name*='token' i]")
@@ -64,12 +65,30 @@ class BrowserSession:
         self.keep_downloads = False  # only a scenario keeps files; exploration and audits cancel them
         self.downloads: list[Download] = []
         self.guard: SizeGuard | None = None
+        self.name = "main"  # of the visitor, as in the step use_session
+        self.phone = False
+        self.device: dict[str, Any] = {}  # context options of the phone
+        self.route_traffic = False  # only for scenarios that change the connection: routing turns the HTTP cache off
+        self.block_service_workers = False  # their requests cannot be replaced
+        self.traffic = Traffic(self)
+        self.other_tabs: list[Page] = []  # where the visitor is in tabs that are not the current one
+        self.old_pages: list[Page] = []  # open before this tab became the current one
 
     @classmethod
     def sibling(cls, other: "BrowserSession") -> "BrowserSession":
         """A separate profile in the same browser process."""
         s = cls(other.ctx, other.base_url, other.viewport)
         s._owner, s.browser = other, other.browser
+        return s
+
+    def visitor(self, name: str) -> "BrowserSession":
+        """Someone else with the same kind of browser: own cookies, tabs, logs and downloads."""
+        s = BrowserSession.sibling(self)
+        s.name, s.video, s.trace = name, self.video, self.trace
+        s.phone, s.device = self.phone, self.device
+        s.route_traffic, s.block_service_workers = self.route_traffic, self.block_service_workers
+        s.keep_downloads, s.guard = self.keep_downloads, self.guard
+        s.traffic = Traffic(s, self.traffic.base)
         return s
 
     def __enter__(self) -> "BrowserSession":
@@ -92,6 +111,8 @@ class BrowserSession:
             self.browser = getattr(self._pw, self.browser_name).launch(proxy=proxy, args=args, downloads_path=folder, **extra)
             if self.keep_downloads:
                 self.guard = SizeGuard(folder, self.ctx.proxy)
+            if self.phone:
+                self._be_a_phone()
             self.new_context()
         except PlaywrightError as e:
             if self.guard:
@@ -122,13 +143,22 @@ class BrowserSession:
         return False
 
     # ---- contexts
+    def _be_a_phone(self) -> None:
+        """Firefox can only take the size and the touch screen of a phone."""
+        name = {"chromium": "Pixel 7", "webkit": "iPhone 14"}.get(self.browser_name)
+        self.device = {k: v for k, v in (self._pw.devices[name] if name else {}).items() if k in ("user_agent", "is_mobile")}
+        self.device |= {"has_touch": True} | ({"device_scale_factor": 2} if name else {})
+        self.viewport = (390, 844)
+
     def new_context(self) -> Page:
         """A clean profile: no cookies or storage."""
         self._close_context()
         options: dict[str, Any] = {
             "viewport": {"width": self.viewport[0], "height": self.viewport[1]}, "accept_downloads": True,
-            "ignore_https_errors": self.ctx.policy.network.allow_private, "bypass_csp": self.bypass_csp,
+            "ignore_https_errors": self.ctx.policy.network.allow_private, "bypass_csp": self.bypass_csp, **self.device,
         }
+        if self.block_service_workers:
+            options["service_workers"] = "block"
         if self.video:
             options["record_video_dir"] = str(self.ctx.workdir / "video")
         self.context = self.browser.new_context(**options)
@@ -140,7 +170,8 @@ class BrowserSession:
         if self.browser_name != "chromium":
             # Firefox and WebKit have their own rules for when a proxy applies, so requests are also refused here.
             self.context.route(self._outside, lambda route: route.abort("blockedbyclient"))
-        if self.ctx.policy.autonomy == Autonomy.OBSERVE:
+        self.traffic.attach(self.context, self.route_traffic)
+        if self.ctx.policy.autonomy == Autonomy.OBSERVE:  # the newest route decides first, so this stays the last one
             self.context.route("**/*", self._observe_only)
         self.context.on("request", self._on_request)
         self.context.on("response", self._on_response)
@@ -152,14 +183,40 @@ class BrowserSession:
         self.page = self.context.new_page()
         self._pending.clear()
         self.downloads = []
+        self.other_tabs, self.old_pages = [], []
         self._read_only = True
         return self.page
+
+    def clear_profile(self) -> None:
+        """Signs out without closing the other tabs, which keep showing what they showed."""
+        self.context.clear_cookies()
+        for page in self.context.pages:
+            if not page.is_closed() and page.url.startswith(("http:", "https:")):
+                try:
+                    page.evaluate("() => { localStorage.clear(); sessionStorage.clear(); }")
+                except PlaywrightError as e:
+                    if is_crash(e):
+                        raise
+        self.document = None
+
+    # ---- tabs of one visitor
+    def open_tab(self) -> Page:
+        self.page = self.context.new_page()
+        self.document = None
+        return self.page
+
+    def show_tab(self, page: Page, others: list[Page]) -> None:
+        """`others`: where the visitor is in the other tabs. A popup opened from now on belongs to this tab."""
+        self.page, self.other_tabs = page, others
+        self.old_pages = [p for p in self.context.pages if p is not page]
+        if not page.is_closed():
+            page.bring_to_front()
 
     def _close_context(self) -> None:
         if self.context is None:
             return
         if self.trace:
-            path = self.ctx.workdir / f"trace-{len(self._traces)}.zip"
+            path = self.ctx.workdir / f"trace-{self.name}-{len(self._traces)}.zip"
             self.context.tracing.stop(path=path)
             self._traces.append(path)
         if self.video:
@@ -232,7 +289,8 @@ class BrowserSession:
     def _on_exception(self, e) -> None:
         text = f"{getattr(e, 'name', 'Error')}: {getattr(e, 'message', e)}"
         self.exceptions.append({"message": text[:1000], "stack": (getattr(e, "stack", "") or "")[:3000],
-                                "blocked_scripts": self.blocked_scripts, "url": self.page.url})
+                                "blocked_scripts": self.blocked_scripts, "url": self.page.url,
+                                "after_fault": self.traffic.tainted})
         self.ctx.event("console.error", text)
 
     def _on_console(self, m) -> None:
@@ -256,18 +314,24 @@ class BrowserSession:
             return
         if q.url.startswith("http:") and HEADER in r.headers:
             return  # written by our proxy, not by the application
-        started = self._pending.get(q)
+        started, waited = self._pending.get(q), self.traffic.delayed.pop(q, 0)
+        injected = self.traffic.replaced.get(q)
         entry = {"method": q.method, "url": q.url, "route": route_of(q.url), "status": r.status,
                  "resource_type": q.resource_type, "page_url": self.page.url, "response": r,
                  "request_content_type": q.headers.get("content-type"),
                  "response_content_type": r.headers.get("content-type"),
-                 "duration_ms": round((time.monotonic() - started) * 1000, 1) if started else None}
+                 "duration_ms": max(round((time.monotonic() - started) * 1000 - waited, 1), 0) if started else None}
+        if injected:
+            entry["injected"] = injected
         self.requests.append(entry)
         try:
             top = q.is_navigation_request() and q.frame == self.page.main_frame
         except PlaywrightError:  # a service worker request has no frame
             top = False
-        if top and not 300 <= r.status < 400:
+        if top and injected:
+            self.document = None  # there is no answer of the application to check
+        elif top and not 300 <= r.status < 400:
+            self.traffic.document_loaded()
             self.document = HttpResult(q.method, q.url, r.status, r.headers, "", entry["duration_ms"] or 0)
 
     def _on_failed(self, r: Request) -> None:
@@ -281,10 +345,14 @@ class BrowserSession:
         try:
             r = self.page.goto(url, wait_until="domcontentloaded")
         except PlaywrightTimeout:
+            if why := self.traffic.explains(url):
+                raise TestDefect(f"{route_of(url)} could not be opened, because {why}") from None
             raise EnvironmentFailure(f"{route_of(url)} did not load in time") from None
         except PlaywrightError as e:
             if is_crash(e):
                 raise InfrastructureError("The browser crashed") from None
+            if why := self.traffic.explains(url):
+                raise TestDefect(f"{route_of(url)} could not be opened, because {why}") from None
             if "Download is starting" in str(e) or "ERR_ABORTED" in str(e):
                 return  # a file, or a 204: the page stays where it was
             raise EnvironmentFailure(f"The application is not reachable: {str(e).splitlines()[0][:200]}") from None
@@ -334,12 +402,13 @@ class BrowserSession:
 
     def follow_popup(self) -> None:
         """Continue in the newest tab, as a person would."""
-        pages = [p for p in self.context.pages if not p.is_closed()]
+        pages = [p for p in self.context.pages if not p.is_closed() and p not in self.old_pages]
         if pages and pages[-1] is not self.page and (self.in_scope(pages[-1].url) or pages[-1].url == "about:blank"):
             self.page = pages[-1]
             self.settle()
-        elif self.page.is_closed() and pages:
-            self.page = pages[-1]
+        elif self.page.is_closed():
+            left = pages or [p for p in self.context.pages if not p.is_closed() and p not in self.other_tabs]
+            self.page = left[-1] if left else self.page
 
     # ---- evidence
     def response_body(self, entry: dict[str, Any], limit: int = 2000) -> str:
@@ -369,11 +438,12 @@ class BrowserSession:
 
     def finish_recordings(self, execution_id: str | None, keep_trace: bool) -> None:
         self._close_context()
+        whose = "" if self.name == "main" else f" of {self.name}"
         for path in self._traces if keep_trace else []:
             self.ctx.upload(EvidenceType.TRACE, self.ctx.redactor.zip(path.read_bytes()), "application/zip",
-                            "Playwright trace", execution_id)
+                            f"Playwright trace{whose}", execution_id)
         for v in self._videos:
             data = Path(v.path()).read_bytes()
             self.ctx.meter("video_seconds", time.monotonic() - self._started)
-            self.ctx.upload(EvidenceType.VIDEO, data, "video/webm", "Recording", execution_id)
+            self.ctx.upload(EvidenceType.VIDEO, data, "video/webm", f"Recording{whose}", execution_id)
         self._videos, self._traces = [], []

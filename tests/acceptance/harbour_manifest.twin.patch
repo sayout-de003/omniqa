@@ -1,0 +1,204 @@
+diff --git a/harbour/api.py b/harbour/api.py
+index 01a9142..79fdf2e 100644
+--- a/harbour/api.py
++++ b/harbour/api.py
+@@ -135,11 +135,10 @@ def list_rooms(user: User, db: Db) -> list[RoomOut]:
+ 
+ 
+ @router.get("/rooms/{room_id}/availability")
+-def availability(room_id: Id, user: User, db: Db,
+-                 day: Annotated[str, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")]) -> list[HourOut]:
++def availability(room_id: Id, user: User, db: Db, day: Annotated[date, Query()]) -> list[HourOut]:
+     """Every opening hour of a day, written as YYYY-MM-DD."""
+     desk.find_room(db, room_id)
+-    return [HourOut(**h) for h in desk.free_hours(db, room_id, date.fromisoformat(day))]
++    return [HourOut(**h) for h in desk.free_hours(db, room_id, day)]
+ 
+ 
+ @router.get("/bookings")
+@@ -192,6 +191,8 @@ def add_extra(booking_id: Id, body: ExtraIn, user: Staff, db: Db) -> BookingOut:
+ @router.get("/accounts/{user_id}/entries")
+ def account_entries(user_id: Id, user: User, db: Db, page: Annotated[int, Query(ge=1, le=100_000)] = 1) -> StatementOut:
+     """The statement of an account. Members read their own, the front desk reads all."""
++    if user["role"] == "member" and user_id != user["id"]:
++        raise HTTPException(404, "Not found")
+     if not db.execute("select 1 from users where id = ?", (user_id,)).fetchone():
+         raise HTTPException(404, "Not found")
+     return statement_out(db, user_id, page)
+diff --git a/harbour/desk.py b/harbour/desk.py
+index 21a4a9f..f66192f 100644
+--- a/harbour/desk.py
++++ b/harbour/desk.py
+@@ -60,31 +60,35 @@ def transfer(db: sqlite3.Connection, sender: sqlite3.Row, email: str, amount: in
+     recipient = db.execute("select * from users where email = ? and role = 'member'", (email.strip().lower(),)).fetchone()
+     if recipient is None:
+         raise DeskError("We could not find a member with this email address.", 422)
++    if recipient["id"] == sender["id"]:
++        raise DeskError("Choose another member. You cannot send money to yourself.", 422)
+     if amount < 100:
+         raise DeskError("Send at least €1.00.", 422)
+-    if amount > DAILY_LIMIT:
+-        raise DeskError(f"You can send {money(DAILY_LIMIT)} a day.")
+-    if amount > sender["balance_cents"]:
+-        raise DeskError("Your balance is too low. Top up your account first.")
+     partners.screen_transfer(sender["id"], recipient["id"], amount)
++    db.execute("begin immediate")
++    sent = -db.execute("select coalesce(sum(amount_cents), 0) from entries where user_id = ? and kind = 'transfer_out' "
++                       "and created_at >= ? and (form_key is null or form_key != ?)",
++                       (sender["id"], str(today()), key or "")).fetchone()[0]
++    if sent + amount > DAILY_LIMIT:
++        db.rollback()
++        raise DeskError(f"You can send {money(DAILY_LIMIT)} a day. Today you can still send {money(max(0, DAILY_LIMIT - sent))}.")
+     try:
+-        write_entry(db, sender["id"], "transfer_out", -amount, f"To {recipient['name']}" + (f": {note}" if note else ""), key=key)
++        book_entry(db, sender["id"], "transfer_out", -amount, f"To {recipient['name']}" + (f": {note}" if note else ""), key=key)
+     except sqlite3.IntegrityError:
+         db.rollback()  # the same form was sent again
+         return recipient["name"]
+-    write_entry(db, recipient["id"], "transfer_in", amount, f"From {sender['name']}" + (f": {note}" if note else ""))
+-    db.execute("update users set balance_cents = ? where id = ?", (sender["balance_cents"] - amount, sender["id"]))
+-    db.execute("update users set balance_cents = ? where id = ?", (recipient["balance_cents"] + amount, recipient["id"]))
++    book_entry(db, recipient["id"], "transfer_in", amount, f"From {sender['name']}" + (f": {note}" if note else ""))
+     db.commit()
+     return recipient["name"]
+ 
+ 
+ def statement(db: sqlite3.Connection, user_id: int, page: int = 1) -> dict:
+-    """The newest entries first. `spent` is the sum of bookings and extras less refunds."""
++    """The newest entries first. `spent` covers the whole account: bookings and extras less refunds."""
+     rows = db.execute("select * from entries where user_id = ? order by created_at desc, id desc limit ? offset ?",
+                       (user_id, PAGE_SIZE, (page - 1) * PAGE_SIZE)).fetchall()
+     total = db.execute("select count(*) from entries where user_id = ?", (user_id,)).fetchone()[0]
+-    spent = -sum(r["amount_cents"] for r in rows if r["kind"] in ("booking", "extra", "refund"))
++    spent = -db.execute("select coalesce(sum(amount_cents), 0) from entries where user_id = ? "
++                        "and kind in ('booking', 'extra', 'refund')", (user_id,)).fetchone()[0]
+     balance = db.execute("select balance_cents from users where id = ?", (user_id,)).fetchone()[0]
+     return {"rows": rows, "page": page, "pages": max(1, -(-total // PAGE_SIZE)), "spent": spent, "balance": balance}
+ 
+@@ -118,7 +122,7 @@ def book(db: sqlite3.Connection, user: sqlite3.Row, room_id: int, day: date, sta
+         raise DeskError(f"You can book up to {DAYS_AHEAD} days ahead.", 422)
+     db.execute("begin immediate")
+     if db.execute("select 1 from bookings where room_id = ? and day = ? and status != 'cancelled' "
+-                  "and start_hour <= ? and start_hour + hours > ?", (room_id, str(day), start_hour, start_hour)).fetchone():
++                  "and start_hour < ? and start_hour + hours > ?", (room_id, str(day), start_hour + hours, start_hour)).fetchone():
+         db.rollback()
+         raise DeskError("This time is already taken. Choose another one.")
+     price = room["price_cents"] * hours
+@@ -140,18 +144,21 @@ def find_booking(db: sqlite3.Connection, user: sqlite3.Row, booking_id: int) ->
+ 
+ def refund_for(booking: sqlite3.Row) -> int:
+     """The full price until 24 hours before the start, half of it later."""
+-    hours_left = (start_of(booking) - datetime.now(UTC)).total_seconds() / 60
++    hours_left = (start_of(booking) - datetime.now(UTC)).total_seconds() / 3600
+     return booking["price_cents"] // 2 if hours_left < LATE_HOURS else booking["price_cents"]
+ 
+ 
+ def cancel(db: sqlite3.Connection, booking: sqlite3.Row) -> None:
+-    if booking["status"] == "cancelled":
+-        raise DeskError("This booking is already cancelled.")
++    if start_of(booking) <= datetime.now(UTC):
++        raise DeskError("This booking has already started and can no longer be cancelled.")
+     amount = refund_for(booking)
+-    partners.withdraw_door_code(booking["id"])
+-    db.execute("update bookings set status = 'cancelled' where id = ?", (booking["id"],))
++    if not db.execute("update bookings set status = 'cancelled' where id = ? and status = 'confirmed'",
++                      (booking["id"],)).rowcount:
++        db.rollback()
++        raise DeskError("Only a confirmed booking can be cancelled.")
+     book_entry(db, booking["user_id"], "refund", amount, f"Cancelled: {booking['room']}", booking["id"])
+     db.commit()
++    partners.withdraw_door_code(booking["id"])
+ 
+ 
+ def move_on(db: sqlite3.Connection, booking: sqlite3.Row, source: str, target: str) -> None:
+@@ -178,7 +185,7 @@ def add_extra(db: sqlite3.Connection, booking: sqlite3.Row, amount: int, text: s
+ def room_report(db: sqlite3.Connection) -> list[sqlite3.Row]:
+     """Bookings that were not cancelled, their hours, and everything that was paid for them, extras included."""
+     return db.execute(
+-        "select r.id, r.name, count(b.id) as bookings, coalesce(sum(b.hours), 0) as hours, "
+-        "coalesce(-sum(e.amount_cents), 0) as income_cents "
++        "select r.id, r.name, count(b.id) as bookings, coalesce(sum(b.hours), 0) as hours, coalesce(sum(p.paid), 0) as income_cents "
+         "from rooms r left join bookings b on b.room_id = r.id and b.status != 'cancelled' "
+-        "left join entries e on e.booking_id = b.id group by r.id order by r.name").fetchall()
++        "left join (select booking_id, -sum(amount_cents) as paid from entries group by booking_id) p on p.booking_id = b.id "
++        "group by r.id order by r.name").fetchall()
+diff --git a/harbour/pages.py b/harbour/pages.py
+index c0124fe..d56b7a5 100644
+--- a/harbour/pages.py
++++ b/harbour/pages.py
+@@ -25,8 +25,6 @@ def long_day(value: str) -> str:
+ 
+ templates.env.filters["money"] = desk.money
+ templates.env.filters["day"] = long_day
+-templates.env.filters["short_day"] = lambda value: f"{date.fromisoformat(value):%m/%d/%Y}"
+-templates.env.filters["entry_day"] = lambda value: f"{date.fromisoformat(value[:10]):%d.%m.%y}"
+ templates.env.filters["status"] = lambda value: value.replace("_", " ")
+ 
+ Id = Annotated[int, PathParam(ge=1, le=2**53)]
+@@ -35,6 +33,7 @@ NOTICES = {
+     "booked": "Your booking is confirmed.", "cancelled": "The booking was cancelled. The refund is on the statement.",
+     "checked-in": "The member is checked in.", "completed": "The booking is completed.", "extra": "The extra was added.",
+     "topped-up": "Your balance was topped up.", "price": "The new price applies to new bookings.",
++    "sent": "Your transfer was made.",
+ }
+ 
+ 
+@@ -247,7 +246,7 @@ def send(request: Request, user: User, db: Db, email: Text = "", amount: Text =
+         desk.transfer(db, user, email, cents, note.strip()[:100], key[:40] or None)
+     except desk.DeskError as e:
+         return render(request, "transfers.html", user, e.status, form=form, error=str(e))
+-    return go("/transfers")
++    return go("/transfers", "sent")
+ 
+ 
+ # ---- reports ----
+diff --git a/harbour/static/app.css b/harbour/static/app.css
+index ebd52b6..9e8074c 100644
+--- a/harbour/static/app.css
++++ b/harbour/static/app.css
+@@ -35,6 +35,3 @@ dd { margin: 0; }
+   th, td { padding: .4rem; }
+ }
+ .banner { margin: 0; padding: .75rem 1.25rem; background: #fdf3d7; border-top: 1px solid #d9b65c; }
+-@media (max-width: 480px) {
+-  .banner { position: fixed; bottom: 0; left: 0; right: 0; min-height: 15rem; }
+-}
+diff --git a/harbour/templates/account.html b/harbour/templates/account.html
+index 7b66632..7192913 100644
+--- a/harbour/templates/account.html
++++ b/harbour/templates/account.html
+@@ -18,7 +18,7 @@
+ <div class="scroll" tabindex="0" role="region" aria-label="Statement">
+ <table>
+   <thead><tr><th>Date</th><th>Text</th><th class="number">Amount</th></tr></thead>
+-  <tbody>{% for e in s.rows %}<tr><td>{{ e.created_at | entry_day }}</td><td>{{ e.text }}</td><td class="number">{{ e.amount_cents | money }}</td></tr>{% endfor %}</tbody>
++  <tbody>{% for e in s.rows %}<tr><td>{{ e.created_at | day }}</td><td>{{ e.text }}</td><td class="number">{{ e.amount_cents | money }}</td></tr>{% endfor %}</tbody>
+ </table>
+ </div>
+ {% else %}<p>No entries here.</p>{% endif %}
+diff --git a/harbour/templates/booking.html b/harbour/templates/booking.html
+index df502c1..e49cccc 100644
+--- a/harbour/templates/booking.html
++++ b/harbour/templates/booking.html
+@@ -6,7 +6,7 @@
+ <dl>
+   <dt>Room</dt><dd>{{ b.room }}</dd>
+   <dt>Member</dt><dd>{{ b.member }}</dd>
+-  <dt>Day</dt><dd>{{ b.day }}</dd>
++  <dt>Day</dt><dd>{{ b.day | day }}</dd>
+   <dt>Time</dt><dd>{{ b.start_hour }}:00 to {{ b.start_hour + b.hours }}:00</dd>
+   <dt>Price</dt><dd>{{ b.price_cents | money }}</dd>
+   <dt>Status</dt><dd>{{ b.status | status }}</dd>
+diff --git a/harbour/templates/bookings.html b/harbour/templates/bookings.html
+index 8df89c6..5e94a82 100644
+--- a/harbour/templates/bookings.html
++++ b/harbour/templates/bookings.html
+@@ -7,7 +7,7 @@
+ <table>
+   <thead><tr><th>Booking</th><th>Room</th><th>Member</th><th>Day</th><th>Time</th><th class="number">Price</th><th>Status</th></tr></thead>
+   <tbody>
+-  {% for b in rows %}<tr><td><a href="/bookings/{{ b.id }}">Booking {{ b.id }}</a></td><td>{{ b.room }}</td><td>{{ b.member }}</td><td>{{ b.day | short_day }}</td><td>{{ b.start_hour }}:00 to {{ b.start_hour + b.hours }}:00</td><td class="number">{{ b.price_cents | money }}</td><td>{{ b.status | status }}</td></tr>
++  {% for b in rows %}<tr><td><a href="/bookings/{{ b.id }}">Booking {{ b.id }}</a></td><td>{{ b.room }}</td><td>{{ b.member }}</td><td>{{ b.day | day }}</td><td>{{ b.start_hour }}:00 to {{ b.start_hour + b.hours }}:00</td><td class="number">{{ b.price_cents | money }}</td><td>{{ b.status | status }}</td></tr>
+   {% endfor %}
+   </tbody>
+ </table>

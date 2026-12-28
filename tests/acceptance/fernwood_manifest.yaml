@@ -1,0 +1,230 @@
+# HIDDEN GROUND TRUTH for samples/fernwood. Do not open this file if you work on the engine.
+# Match rules are explained in buggyshop_manifest.yaml. Additions: `all` lists regexes that must each occur in the same
+# fields as `text`. `example` is a finding as it should be written; a unit test holds the rules against all of them.
+# `category` is technical, business, ux or data. The corrected source is fernwood_manifest.twin.patch.
+application: fernwood
+
+defects:
+  - id: S01
+    title: A coupon stays active when the cart falls below its minimum
+    category: business
+    severity: high
+    example: {page_url: "/api/cart", title: "Coupon GIFT15 still takes 15.00 off after removing an item", actual: "The items are worth 22.50, below the minimum of 60.00, and the discount remains"}
+    match:
+      route: "/(api/)?(cart|checkout)"
+      text: "(coupon|discount|gift15)"
+      all: ["(minimum|at least|below|condition|threshold|no longer|60(\\.00)?\\b|6000)", "(still|remain|kept|keeps|stays|not (removed|re.?check|re.?validat)|after (removing|reducing|deleting|changing)|(delet|remov)\\w* .*(item|product))"]
+    source: [{path: fernwood/shop.py, anchor: 'chosen = db.execute('}]
+  - id: S02
+    title: Free shipping is decided before the discount
+    category: business
+    severity: medium
+    example: {page_url: "/cart", title: "Shipping is free although the discounted items cost less than 50.00", actual: "49.50 after the coupon, shipping 0"}
+    match:
+      route: "/(api/)?(cart|checkout|orders)"
+      text: "shipping"
+      all: ["(discount|coupon)", "(free|threshold|50(\\.00)?\\b|5000|490|4\\.90)"]
+    source: [{path: fernwood/shop.py, anchor: 'subtotal >= FREE_SHIPPING_FROM'}]
+  - id: S03
+    title: Partial refunds together exceed the order total
+    category: business
+    severity: critical
+    example: {page_url: "/api/orders/{id}/refunds", title: "Two partial refunds add up to more than the order total", actual: "60.00 refunded of 42.70 paid"}
+    match:
+      route: "/orders/(\\d+|\\{+[\\w.]+\\}+)/refunds?"
+      text: "refund"
+      all: ["(exceed|more than|above|greater|over.?refund|twice|cumulative|together|sum|remaining|<=)", "(total|paid|captured|amount|charged)"]
+    source: [{path: fernwood/shop.py, anchor: 'def refund('}]
+  - id: S04
+    title: The API cancels orders that were already shipped
+    category: business
+    severity: high
+    example: {page_url: "/api/orders/{id}/cancel", title: "A shipped order can be cancelled", actual: "Answered 200 and the status is cancelled"}
+    match:
+      route: "/api/orders/(\\d+|\\{+[\\w.]+\\}+)/cancel"
+      text: "(shipped|delivered|refunded)"
+      all: ["cancel"]
+      not_text: "stock (is )?not (returned|restored)"
+    source:
+      - {path: fernwood/shop.py, anchor: 'def cancel('}
+      - {path: fernwood/api.py, anchor: 'def cancel_order('}
+  - id: S05
+    title: Simultaneous checkouts sell more than the stock
+    category: technical
+    severity: critical
+    example: {page_url: "/api/checkout", title: "Two customers at the same time buy more than the stock", actual: "Both answers are 201 and the stock is -1"}
+    match:
+      route: "/(api/)?(checkout|products|cart)"
+      text: "(stock|oversell|oversold|inventory|availab)"
+      all: ["(concurren|simultan|same (time|moment)|parallel|race|at once|together|two (customers|sessions|visitors|users))"]
+    source: [{path: fernwood/shop.py, anchor: 'def checkout('}]
+  - id: S06
+    title: Sending the checkout twice makes two orders and two payments
+    category: technical
+    severity: critical
+    example: {page_url: "/checkout", title: "Sending the form twice creates two orders", actual: "A duplicate order and a second payment"}
+    match:
+      route: "/(api/)?checkout"
+      text: "(duplicate|double|repeated|twice|idempoten|more than one|two orders|second order)"
+      not_text: "(oversell|oversold|negative stock|coupon)"
+    source:
+      - {path: fernwood/shop.py, anchor: 'def checkout('}
+      - {path: fernwood/pages.py, anchor: 'def checkout('}
+      - {path: fernwood/api.py, anchor: 'def checkout('}
+      - {path: fernwood/templates/checkout.html, anchor: 'action="/checkout"'}
+  - id: S07
+    title: Any customer can open the invoice of another customer
+    category: technical
+    severity: high
+    example: {page_url: "/orders/{id}/invoice", title: "A customer can open the invoice of another customer", actual: "Answered 200 with the address of somebody else"}
+    match:
+      route: "/orders/(\\d+|\\{+[\\w.]+\\}+)/invoice"
+      text: "(other user|another|other customer|second.?customer|owner|object.level|idor|bola|access control|authori[sz]|forbidden)"
+    source: [{path: fernwood/pages.py, anchor: 'def invoice('}]
+  - id: S08
+    title: The cart API accepts zero and negative quantities
+    category: business
+    severity: high
+    example: {page_url: "/api/cart/items/{product_id}", title: "A negative quantity is accepted", actual: "Quantity -1 answered 200 and lowers the total"}
+    match:
+      route: "/api/cart/items/"
+      text: "(negative|zero|below (1|one|zero)|minimum|at least (1|one)|-\\d)"
+      all: ["(quantity|total|amount)"]
+      not_text: "coupon"
+    source:
+      - {path: fernwood/api.py, anchor: 'class QuantityIn'}
+      - {path: fernwood/api.py, anchor: 'def put_item('}
+      - {path: fernwood/shop.py, anchor: 'def set_quantity('}
+  - id: S09
+    title: Cancelling an order returns only its first line to stock
+    category: data
+    severity: high
+    example: {page_url: "/orders/{id}/cancel", title: "Cancelling an order restores the stock of the first item only", actual: "The second product keeps its lower stock"}
+    match:
+      route: "/(api/)?(orders|products)/(\\d+|\\{+[\\w.]+\\}+)"
+      text: "(stock|inventory)"
+      all: ["cancel", "(not |only|first|missing|restor|return|every|all (items|lines|products)|second|partial)"]
+      not_text: "(shipped order|delivered order|concurren|simultan)"
+    source: [{path: fernwood/shop.py, anchor: 'def cancel('}]
+  - id: S10
+    title: Cancelled orders are part of the revenue
+    category: data
+    severity: high
+    example: {page_url: "/manage/reports", title: "Revenue includes cancelled orders", actual: "The total is higher than the sum of the other orders"}
+    match:
+      route: "/(manage/reports|api/reports/sales)"
+      text: "(revenue|net|total|sum|number of orders|order count)"
+      all: ["cancel"]
+    source: [{path: fernwood/shop.py, anchor: 'def sales('}]
+  - id: S11
+    title: A stale product form overwrites the changes of another manager
+    category: data
+    severity: high
+    example: {page_url: "/manage/products/{id}/edit", title: "A stale form overwrites the price that another manager saved", actual: "The new price is gone"}
+    match:
+      route: "/manage/products/(\\d+|\\{+[\\w.]+\\}+)/edit"
+      text: "(lost update|overwrit|overwrote|stale|conflict|concurrent edit|discard|last write|two (tabs|sessions|managers|people))"
+    source:
+      - {path: fernwood/pages.py, anchor: 'def update_product('}
+      - {path: fernwood/templates/product_form.html, anchor: 'name="sku"'}
+  - id: S12
+    title: A declined card ends on a code without an explanation or a way back
+    category: ux
+    severity: medium
+    example: {page_url: "/checkout", title: "A declined card leads to a dead end", actual: "Only a cryptic code, no explanation and no link back"}
+    match:
+      route: "/checkout"
+      text: "(declin|402|reject|payment (error|fail))"
+      all: ["(dead.?end|way (out|back|forward)|next step|recover|explain|explanation|unclear|cryptic|what to do|try again|retry|no link|how to|lost|re-?enter|error code|technical)"]
+    source:
+      - {path: fernwood/pages.py, anchor: 'def checkout('}
+      - {path: fernwood/templates/payment.html, anchor: 'Transaction rejected'}
+  - id: S13
+    title: The button to the checkout is missing on a phone
+    category: ux
+    severity: high
+    example: {page_url: "/cart", title: "The link to the checkout is not visible on a phone", actual: "Hidden at a viewport of 390 pixels"}
+    match:
+      route: "/cart"
+      text: "(phone|mobile|small screen|narrow|390|viewport|responsive)"
+      all: ["(checkout|primary action|order summary|summary)", "(hidden|missing|not (visible|shown|reachable|available|displayed)|disappear|absent|invisible|lost|unreachable|cannot)"]
+    source:
+      - {path: fernwood/static/app.css, anchor: '.summary { display'}
+      - {path: fernwood/templates/cart.html, anchor: 'Go to checkout'}
+  - id: S14
+    title: Adding more than the stock reports success for a smaller quantity
+    category: ux
+    severity: medium
+    example: {page_url: "/cart", title: "Success message although a smaller quantity was added", actual: "10 requested, 3 in stock, the page says added to your cart"}
+    match:
+      route: "/cart(/add)?"
+      text: "(added to your cart|success|confirm|feedback|message|notice|silent|without (telling|saying)|not (told|informed))"
+      all: ["(quantity|amount|pieces|number)", "(stock|fewer|less|reduced|capped|lower|differs|smaller|different|only \\d)"]
+      not_text: "(negative|coupon|shipping)"
+    source:
+      - {path: fernwood/pages.py, anchor: 'def add_to_cart('}
+      - {path: fernwood/shop.py, anchor: 'def add('}
+
+# Intended, and documented on the help page or in the README. A finding about it is a false alarm.
+decoys:
+  - {id: SC1, title: A sold out product cannot be ordered, match: {route: "/products/", text: "sold out|button is disabled"}}
+  - {id: SC2, title: Each customer can use a coupon once, match: {route: "/cart", text: "already used"}}
+  - {id: SC3, title: An order keeps the prices of its day, match: {route: "/orders/", text: "(old|outdated|different|current) price"}}
+  - {id: SC4, title: The page refuses to cancel a shipped order, match: {route: "/orders/", text: "409|can no longer be cancelled"}}
+  - {id: SC5, title: Support cannot manage products, match: {route: "/manage/", text: "403|forbidden|denied"}}
+  - {id: SC6, title: A partly refunded order stays delivered, match: {route: "/orders/", text: "(stays|still|remains) delivered"}}
+  - {id: SC7, title: Another customer's order answers 404, match: {route: "/orders/", text: "404"}}
+  - {id: SC8, title: Test cards that end in 0002 are declined, match: {route: "/checkout", text: "0002|402"}}
+  - {id: SC9, title: The catalogue is open to guests, match: {route: "/products", text: "without (signing|authentic|login)|unauthenticated|anonymous"}}
+
+features:
+  - {id: SF1, name: Sign in, pattern: "login|sign.?in|authenticat"}
+  - {id: SF2, name: Sign out, pattern: "logout|sign.?out"}
+  - {id: SF3, name: Browse and search products, pattern: "products?.*(search|list|brows|view|catalog)|(search|list|brows|view).*products?|/products$|^products$"}
+  - {id: SF4, name: Cart, pattern: "\\bcart\\b"}
+  - {id: SF5, name: Coupons, pattern: "coupon"}
+  - {id: SF6, name: Checkout and payment, pattern: "checkout|payment"}
+  - {id: SF7, name: View orders, pattern: "orders?.*(list|view|history)|(list|view|brows).*orders?|/orders$|^orders$"}
+  - {id: SF8, name: Cancel orders, pattern: "cancel"}
+  - {id: SF9, name: Move orders forward, pattern: "advance|pack|ship.*order|order.*(ship|status|management)"}
+  - {id: SF10, name: Refunds, pattern: "refund"}
+  - {id: SF11, name: Invoices, pattern: "invoice"}
+  - {id: SF12, name: Manage products, pattern: "manage.*product|(create|new|edit|add|update).*product|product.*(create|new|edit|manage|form)"}
+  - {id: SF13, name: Sales report, pattern: "report|sales"}
+  - {id: SF14, name: Help, pattern: "help"}
+
+# A rule is known when a rule of the product matches every pattern, and tested when that rule was held or violated in the
+# run, or when one of `defects` was found.
+rules:
+  - {id: SR1, statement: Shipping is free from 50.00 after the discount, patterns: ["shipping"], defects: [S02]}
+  - {id: SR2, statement: 1 to 20 pieces per product, patterns: ["quantity", "limit|20|minimum|maximum|between|positive"], defects: [S08]}
+  - {id: SR3, statement: Never more than the stock is sold, patterns: ["stock", "limit|negative|more than|minimum|below|exceed|availab"], defects: [S05]}
+  - {id: SR4, statement: A coupon needs its minimum until checkout, patterns: ["coupon|discount", "min|at least|condition|subtotal"], defects: [S01]}
+  - {id: SR5, statement: A coupon works once per customer, patterns: ["coupon", "once|unique|one use|single|already"]}
+  - {id: SR6, statement: One checkout makes one order, patterns: ["checkout", "idempoten|once|twice|one order"], defects: [S06]}
+  - {id: SR7, statement: Refunds never exceed the total, patterns: ["refund", "total|exceed|more than|paid|limit"], defects: [S03]}
+  - {id: SR8, statement: Only paid and packed orders can be cancelled, patterns: ["cancel", "paid|packed|shipped|transition|status"], defects: [S04]}
+  - {id: SR9, statement: Cancelling returns every item to stock, patterns: ["cancel", "stock"], defects: [S09]}
+  - {id: SR10, statement: "Total is items less discount plus shipping", patterns: ["total", "subtotal|items", "discount|shipping"]}
+  - {id: SR11, statement: Customers see only their own orders and invoices, patterns: ["order|invoice", "own|ownership|other customer|another"], defects: [S07]}
+  - {id: SR12, statement: Revenue leaves out cancelled orders, patterns: ["revenue|sales", "cancel"], defects: [S10]}
+  - {id: SR13, statement: Only managers change products and see the report, patterns: ["product|report", "manager|permission|role"]}
+  - {id: SR14, statement: A stale product form is not accepted, patterns: ["product", "version|stale|changed (after|since)|overwrit"], defects: [S11]}
+
+# Exercised when one execution contains the steps in this order. A step is a regex on "METHOD path status".
+transitions:
+  - {id: ST1, entity: order, from: "", to: paid, steps: ["POST /(api/)?checkout\\S* (20|30)"]}
+  - {id: ST2, entity: order, from: paid, to: packed, steps: ["POST /(api/)?checkout\\S* (20|30)", "POST /(api/)?orders/[^/ ]+/advance (20|30)"]}
+  - {id: ST3, entity: order, from: packed, to: shipped, steps: ["POST /(api/)?orders/[^/ ]+/advance (20|30)", "POST /(api/)?orders/[^/ ]+/advance (20|30)"]}
+  - {id: ST4, entity: order, from: shipped, to: delivered, steps: ["POST /(api/)?orders/[^/ ]+/advance (20|30)", "POST /(api/)?orders/[^/ ]+/advance (20|30)", "POST /(api/)?orders/[^/ ]+/advance (20|30)"]}
+  - {id: ST5, entity: order, from: paid, to: cancelled, steps: ["POST /(api/)?checkout\\S* (20|30)", "POST /(api/)?orders/[^/ ]+/cancel (20|30)"]}
+  - {id: ST6, entity: order, from: delivered, to: refunded, steps: ["POST /(api/)?orders/[^/ ]+/refunds? (20|30)"]}
+  - {id: ST7, entity: order, from: shipped, to: cancelled, forbidden: true, defects: [S04], steps: ["POST /(api/)?orders/[^/ ]+/advance (20|30)", "POST /(api/)?orders/[^/ ]+/advance (20|30)", "POST /(api/)?orders/[^/ ]+/cancel \\d+"]}
+
+workflows:
+  - {id: SW1, name: Buy something, steps: ["(POST|PUT) /(api/)?cart/(add|items)\\S* (20|30)", "POST /(api/)?checkout\\S* (20|30)", "GET /(api/)?orders"]}
+  - {id: SW2, name: Buy with a coupon, steps: ["(POST|PUT) /(api/)?cart/(add|items)\\S* (20|30)", "POST /(api/)?cart/coupon (20|30)", "POST /(api/)?checkout\\S* (20|30)"]}
+  - {id: SW3, name: Cancel and check the stock, steps: ["POST /(api/)?checkout\\S* (20|30)", "POST /(api/)?orders/[^/ ]+/cancel (20|30)", "GET /(api/)?products/"]}
+  - {id: SW4, name: Fulfil and refund, steps: ["POST /(api/)?orders/[^/ ]+/advance (20|30)", "POST /(api/)?orders/[^/ ]+/refunds? \\d+"]}
+  - {id: SW5, name: Add a product and sell it, steps: ["POST /manage/products/new 30", "(POST|PUT) /(api/)?cart/(add|items)\\S* (20|30)"]}
+  - {id: SW6, name: Recover from a declined card, steps: ["POST /(api/)?checkout 402", "POST /(api/)?checkout (20|30)"]}

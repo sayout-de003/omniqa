@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Search{% endblock %}
+{% block main %}
+<h1>Search tasks</h1>
+<form method="get" action="/search" role="search" class="row">
+  <label for="q">Words in the title</label>
+  <input id="q" name="q" type="search" maxlength="100" value="{{ q }}">
+  <button>Search</button>
+</form>
+{% if rows %}<ul>{% for t in rows %}<li><a href="/projects/{{ t.project_id }}">{{ t.title }}</a>, {{ t.project }} ({{ t.status }})</li>{% endfor %}</ul>
+{% elif q %}<p>No task has these words in its title.</p>{% endif %}
+{% endblock %}

@@ -78,6 +78,19 @@ def needs_a_token(r: HttpResult) -> bool:
     return r.status == 401 and challenge.strip().lower().startswith("bearer")
 
 
+def request_options(step: HttpRequest, auth: Auth) -> dict[str, Any]:
+    kw: dict[str, Any] = {"headers": {**auth.headers, **step.headers}}
+    if step.query:
+        kw["params"] = step.query
+    if step.raw_body is not None:
+        kw["content"] = step.raw_body
+    elif step.form_body is not None:
+        kw["data"] = step.form_body
+    elif step.json_body is not None:
+        kw["json"] = step.json_body
+    return kw
+
+
 class HttpClient:
     """Sends through the filtering proxy. Redirects are returned, not followed: the first answer is what an
     authorisation or validation check needs to see."""
@@ -85,6 +98,7 @@ class HttpClient:
     def __init__(self, ctx: JobContext, base_url: str):
         self.ctx, self.base_url = ctx, base_url
         self.log: list[dict[str, Any]] = []
+        self.session = "main"  # the visitor who is acting, for the evidence
 
     def client(self, cookies: dict[str, str] | None = None) -> httpx.Client:
         return httpx.Client(proxy=self.ctx.proxy_url, trust_env=False, timeout=30, cookies=cookies,
@@ -118,7 +132,7 @@ class HttpClient:
             raise EnvironmentFailure(f"The application is not reachable: {result.body}")
         self.ctx.meter("api_requests", 1)
         self.log.append({"method": method, "url": url, "route": route_of(url), "status": result.status,
-                         "ms": round(result.ms, 1), "body": result.body[:2000]})
+                         "ms": round(result.ms, 1), "body": result.body[:2000], "session": self.session})
         return result
 
     def _explain(self, url: str, e: Exception):
@@ -130,15 +144,7 @@ class HttpClient:
 
     def send(self, step: HttpRequest, auth: Auth | None) -> list[HttpResult]:
         auth = auth or Auth()
-        kw: dict[str, Any] = {"headers": {**auth.headers, **step.headers}}
-        if step.query:
-            kw["params"] = step.query
-        if step.raw_body is not None:
-            kw["content"] = step.raw_body
-        elif step.form_body is not None:
-            kw["data"] = step.form_body
-        elif step.json_body is not None:
-            kw["json"] = step.json_body
+        kw = request_options(step, auth)
 
         def one(_i: int) -> HttpResult:
             with self.client(auth.cookies) as c:

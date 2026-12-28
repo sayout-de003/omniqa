@@ -9,6 +9,7 @@ from typing import Any
 from omniqa_contracts.enums import Severity as S
 
 MAX_DEPTH = 3
+_REFERENCE = re.compile(r"(^|[_.])ids?$|[a-z]Ids?$")  # names another record, which has to exist whatever the limit is
 LONG = 100_000
 _WRONG = {"string": 12345, "integer": "not a number", "number": "not a number", "boolean": "not a boolean", "array": "not a list",
           "object": "not an object"}
@@ -23,6 +24,7 @@ class Case:
     severity: S = S.MEDIUM
     accepted: bool = False  # on the limit: a correct API takes it
     only_no_crash: bool = False
+    inside: Any = None  # with `accepted`: the same body with a value just inside the limit
 
 
 def core(schema: Any) -> tuple[dict[str, Any], bool]:
@@ -84,15 +86,16 @@ def _field(name: str, label: str, s: dict[str, Any], nullable: bool) -> Iterator
             if limit := number(s, low):
                 edge, allowed = limit
                 yield Case(f"{short}_{name}", f"with {label} {words}", (edge - step if low else edge + step) if allowed else edge)
-                if allowed:
-                    yield Case(f"accepts_{short}_{name}", f"with {label} at its {short}imum", edge, S.LOW, accepted=True)
+                if allowed and not _REFERENCE.search(name):
+                    yield Case(f"accepts_{short}_{name}", f"with {label} at its {short}imum", edge, S.LOW, accepted=True,
+                               inside=edge + step if low else edge - step)
     elif kind == "string":
         limit = s.get("maxLength")
         plain = not s.get("enum") and not s.get("pattern") and not s.get("format")
         if limit is not None and limit <= 5000:
             yield Case(f"long_{name}", f"with {label} above its length limit", "L" * (limit + 1), S.LOW)
             if plain and limit:
-                yield Case(f"accepts_long_{name}", f"with {label} at its length limit", "L" * limit, S.LOW, accepted=True)
+                yield Case(f"accepts_long_{name}", f"with {label} at its length limit", "L" * limit, S.LOW, accepted=True, inside="L" * (limit - 1))
         elif limit is None and plain:
             yield Case(f"huge_{name}", f"with {LONG:,} characters in {label}", "L" * LONG, S.LOW, only_no_crash=True)
         if s.get("minLength"):
@@ -156,7 +159,8 @@ def cases(schema: Any, body: Any, limit: int = 40) -> list[Case]:
         if case is None:
             found.append(Case(f"missing_{name}", f"without {name}", _with(body, path, None, leave_out=True)))
         else:
-            found.append(Case(case.key, case.title, _with(body, path, case.body), case.severity, case.accepted, case.only_no_crash))
+            found.append(Case(case.key, case.title, _with(body, path, case.body), case.severity, case.accepted, case.only_no_crash,
+                              _with(body, path, case.inside) if case.accepted else None))
     order = {"missing": 0, "type": 1, "min": 1, "max": 1, "enum": 1, "extra": 2, "accepts": 4, "huge": 5}
     found.sort(key=lambda c: order.get(c.key.split("_")[0], 3))
     return found[:limit]

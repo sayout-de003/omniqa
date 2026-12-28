@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Sequence
 from typing import Any, TypeVar
 
 import structlog
@@ -9,7 +10,7 @@ from omniqa_contracts import tracing
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
-from ..adapters.llm import LLMError, get_provider
+from ..adapters.llm import LLMError, LLMImage, get_provider
 from ..core.errors import LimitExceeded
 from ..core.ids import new_id
 from ..db.models import AuditEvent
@@ -38,8 +39,14 @@ def available() -> bool:
     return get_provider() is not None
 
 
+def can_read_images(contract: AgentContract) -> bool:
+    check = getattr(get_provider(), "accepts_images", None)
+    return contract.max_images > 0 and check is not None and check(contract.model_class)
+
+
 def run_agent(db: Session, contract: AgentContract, context: dict[str, Any], *, organization_id: str,
-              project_id: str, run_id: str | None = None) -> Any | None:
+              project_id: str, run_id: str | None = None,
+              images: Sequence[LLMImage] = (), content_hash: str = "") -> Any | None:
     """The validated output, or None when no model is configured, the budget is spent or no reply was usable.
     Callers must then use their deterministic path."""
     provider = get_provider()
@@ -48,6 +55,12 @@ def run_agent(db: Session, contract: AgentContract, context: dict[str, Any], *, 
     unknown = set(context) - set(contract.context)
     if unknown:
         raise ValueError(f"{contract.name} may not receive {sorted(unknown)}")
+
+    if len(images) > contract.max_images:
+        raise ValueError(f"{contract.name} may receive {contract.max_images} images, not {len(images)}")
+    if images and not can_read_images(contract):
+        log.info("agent_without_vision", agent=contract.name, project_id=project_id)
+        return None
 
     from ..modules.usage.service import record_usage, remaining_budget
 
@@ -69,13 +82,16 @@ def run_agent(db: Session, contract: AgentContract, context: dict[str, Any], *, 
                     model_class=contract.model_class, system=contract.system, user=f"<data>\n{data}\n</data>",
                     schema=contract.output.model_json_schema(), max_output_tokens=contract.max_output_tokens,
                     timeout=contract.timeout_seconds,
+                    **({"images": list(images)} if images else {}),
                 )
         except LLMError as e:
             tokens_in, tokens_out, error = tokens_in + e.input_tokens, tokens_out + e.output_tokens, str(e)
             if e.retryable:
                 continue
             break
-        tokens_in, tokens_out, model = tokens_in + reply.input_tokens, tokens_out + reply.output_tokens, reply.model
+        # Some servers report no usage. Pictures are the large part then, so at least they are counted.
+        used_in = reply.input_tokens or sum(i.tokens for i in images)
+        tokens_in, tokens_out, model = tokens_in + used_in, tokens_out + reply.output_tokens, reply.model
         try:
             result, error = contract.output.model_validate_json(reply.text), ""
             break
@@ -91,7 +107,8 @@ def run_agent(db: Session, contract: AgentContract, context: dict[str, Any], *, 
         organization_id=organization_id, actor_type="system", actor_id=f"agent:{contract.name}"[:40],
         action="agent.call", target_type="project", target_id=project_id,
         data={"provider": provider.name, "model": model, "ok": result is not None, "error": error, "run_id": run_id,
-              "input_tokens": tokens_in, "output_tokens": tokens_out},
+              "input_tokens": tokens_in, "output_tokens": tokens_out, "images": len(images),
+              "content_hash": content_hash},
     ))
     if result is None:
         log.warning("agent_failed", agent=contract.name, error=error)

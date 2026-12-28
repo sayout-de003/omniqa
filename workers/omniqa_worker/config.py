@@ -13,7 +13,7 @@ except PackageNotFoundError:
 
 CLOUD_OPERATIONS = [
     Operation.BROWSER_DISCOVER, Operation.BROWSER_EXECUTE_SCENARIO, Operation.BROWSER_AUDIT,
-    Operation.API_EXECUTE_SCENARIO, Operation.CONNECTION_CHECK,
+    Operation.API_EXECUTE_SCENARIO, Operation.CONNECTION_CHECK, Operation.LOGIC_STATEFUL,
 ]
 
 

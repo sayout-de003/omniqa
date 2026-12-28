@@ -32,6 +32,7 @@ from omniqa_contracts.protocol import (
     RepositorySource,
     ScenarioResult,
 )
+from omniqa_contracts.quality import StatefulResult  # the import also registers the input of LOGIC_STATEFUL
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
@@ -51,6 +52,7 @@ LEASE_SECONDS = 45
 HEARTBEAT_SECONDS = 5
 REPAIR_SECONDS = 2400
 MOBILE_SECONDS = 1200  # a cold emulator or simulator needs minutes before the first step
+STATEFUL_SECONDS = 600  # generated API sequences stop on their own before this
 LOAD_MARGIN = 120  # seconds to sign in, finish open requests and upload
 QUEUE_PATIENCE = timedelta(minutes=30)
 METERS = {"browser_seconds", "desktop_seconds", "api_requests", "load_requests", "analysis_seconds", "sandbox_seconds", "video_seconds",
@@ -108,6 +110,8 @@ def _policy(project: m.Project, env: m.Environment | None, run: m.TestRun | None
         budget.timeout_seconds = max(budget.timeout_seconds, REPAIR_SECONDS)
     if operation in (Operation.MOBILE_EXECUTE_SCENARIO, Operation.MOBILE_DISCOVER):
         budget.timeout_seconds = max(budget.timeout_seconds, MOBILE_SECONDS)
+    if operation == Operation.LOGIC_STATEFUL:
+        budget.timeout_seconds = STATEFUL_SECONDS
     if operation == Operation.PERFORMANCE_LOAD:
         budget.timeout_seconds = input.seconds + LOAD_MARGIN
     return JobPolicy(
@@ -377,6 +381,8 @@ def _checked(db: Session, job: m.TestJob, r: JobResult) -> JobResult:
                 raise ValueError("reported a pass that its assertions do not support")
         elif job.operation == Operation.REPAIR_VERIFY:
             RepairVerifyResult.model_validate(r.output)
+        elif job.operation == Operation.LOGIC_STATEFUL:
+            StatefulResult.model_validate(r.output)
         elif job.operation in (Operation.BROWSER_DISCOVER, Operation.MOBILE_DISCOVER, Operation.REPOSITORY_ANALYZE):
             if r.output.get("bundle_evidence_id") not in own:
                 raise ValueError("did not upload its bundle")

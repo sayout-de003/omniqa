@@ -18,7 +18,7 @@ from ...db import models as m
 from . import exploration
 
 log = structlog.get_logger()
-KINDS = {"full", "discovery", "regression", "targeted", "verify", "checks"}
+KINDS = {"full", "discovery", "regression", "targeted", "verify", "checks", "mission"}
 LOST_AFTER = timedelta(minutes=10)  # without a change of state; only then is the workflow looked up
 GIVE_UP_AFTER = timedelta(days=2)
 TRIGGERS = {"manual", "api", "schedule", "commit", "pull_request", "deployment"}
@@ -166,6 +166,10 @@ def set_status(db: Session, run: m.TestRun, status: RunStatus, detail: str = "")
         run.finished_at = m.now()
         run.pause_requested = False
         metrics.after_commit(db, metrics.RUNS.labels(run.kind, str(status)).inc)
+        if run.kind == "mission":
+            from ..missions.service import close
+
+            close(db, run, status)
     if status in _PROJECT_STATE:
         project = db.get(m.Project, run.project_id)
         project.state = _PROJECT_STATE[status]

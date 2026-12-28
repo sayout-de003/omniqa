@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Invoice {{ o.id }}{% endblock %}
+{% block main %}
+<h1>Invoice for order {{ o.id }}</h1>
+<p>Date: {{ o.created_at[:10] }}</p>
+<p>Billed to {{ o.name }}, {{ o.address }}</p>
+{% include "lines.html" %}
+<p><a href="/orders/{{ o.id }}">Back to the order</a></p>
+{% endblock %}

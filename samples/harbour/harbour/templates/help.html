@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Help{% endblock %}
+{% block main %}
+<h1>How Harbour works</h1>
+<h2>Booking</h2>
+<ul>
+  <li>Rooms are open from 8:00 to 22:00, all times in UTC. Book 1 to 4 full hours, up to 30 days ahead.</li>
+  <li>A room has one booking at a time. One booking can start in the hour in which another ends.</li>
+  <li>You pay from your balance when you book. A later change of the price does not touch your booking.</li>
+</ul>
+<h2>Cancelling</h2>
+<ul>
+  <li>You can cancel a confirmed booking until it starts. Until 24 hours before the start you get the full price back, later
+    you get half of it. Extras are not refunded.</li>
+  <li>A booking that was checked in, completed or cancelled cannot be cancelled.</li>
+</ul>
+<h2>Balance</h2>
+<ul>
+  <li>The balance never falls below zero. Top up €10.00 to €200.00 at a time. This demonstration takes no real payment.</li>
+  <li>You can send money to another member: at least €1.00, and €300.00 a day in total.</li>
+  <li>The total on the statement covers all bookings and extras less refunds, on all pages.</li>
+  <li>You see only your own bookings and statement. The front desk sees all of them.</li>
+</ul>
+<h2>Front desk</h2>
+<ul>
+  <li>Staff check members in and complete the booking afterwards. The system does not compare the clock when they do so.</li>
+  <li>Extras such as racket hire are charged on their own and do not change the price of the booking.</li>
+</ul>
+{% endblock %}

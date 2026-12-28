@@ -1089,6 +1089,7 @@ class MissionHypothesis(Base, TenantRow):
     text: Mapped[str] = mapped_column(Text)
     basis: Mapped[str] = mapped_column(Text, default="")  # why it was worth trying
     technique: Mapped[str] = mapped_column(String(40), default="")
+    subject: Mapped[str] = mapped_column(String(400), default="")  # as in ExplorationMemory
     author: Mapped[str] = mapped_column(String(20), default="system")  # system | llm | user
     scenario_id: Mapped[str | None] = opt("scenarios")
     priority: Mapped[float] = mapped_column(Float, default=0)
@@ -1152,6 +1153,7 @@ class QualityAssessment(Base, TenantRow):
     coverage: Mapped[float] = mapped_column(Float, default=0)
     dimensions: Mapped[list[Any]] = mapped_column(default=list)  # {dimension, status, score, weight, reasons[], counts{}}
     readiness: Mapped[dict[str, Any]] = mapped_column(default=dict)  # {ready, rules: [...]}
+    scores: Mapped[dict[str, Any]] = mapped_column(default=dict)  # technical, business, user_experience, regression, cap, weights
     commit_sha: Mapped[str | None] = mapped_column(String(64))
 
 

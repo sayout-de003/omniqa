@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Room report{% endblock %}
+{% block main %}
+<h1>Room report</h1>
+<p>Bookings that were not cancelled, with everything that was paid for them.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Figures by room">
+<table>
+  <thead><tr><th>Room</th><th class="number">Bookings</th><th class="number">Hours</th><th class="number">Income</th></tr></thead>
+  <tbody>
+  {% for r in rows %}<tr><td>{{ r.name }}</td><td class="number">{{ r.bookings }}</td><td class="number">{{ r.hours }}</td><td class="number">{{ r.income_cents | money }}</td></tr>
+  {% endfor %}
+  <tr><th scope="row">Total</th><td class="number">{{ totals.bookings }}</td><td class="number">{{ totals.hours }}</td><td class="number">{{ totals.income_cents | money }}</td></tr>
+  </tbody>
+</table>
+</div>
+{% endblock %}

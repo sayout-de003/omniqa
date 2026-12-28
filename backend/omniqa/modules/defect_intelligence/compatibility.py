@@ -143,7 +143,10 @@ def investigate(db: Session, run: TestRun, index: SourceIndex | None) -> dict[st
                 description=f"{name}: {here.summary} {compared}", page_url=page, expected=lead.expected or lead.assertion.description,
                 actual=f"In {name}: {lead.actual}", reproduction=[f"Use {name}", *service._steps(spec)], feature_id=scenario.feature_id,
                 scenario_id=scenario.id, reproduced_count=1 + int(confirmed), attempted_count=1 + int(judged),
-                source_refs=[x.dump() for x in c.locations], root_cause=c.root_cause())
+                source_refs=[x.dump() for x in c.locations], root_cause=c.root_cause(),
+                dimension=classify.dimension(category=scenario.category, rule_keys=spec.rule_keys, classification=verdict.classification),
+                impact=service._impact(db, run.project_id, verdict, feature_id=scenario.feature_id, category=scenario.category,
+                                       rule_keys=spec.rule_keys))
             service._attach(db, f, db.scalars(select(EvidenceAsset.id).where(
                 EvidenceAsset.scenario_execution_id.in_([x.id for x in (e, repeat, there) if x is not None]))))
             findings[f.id] = fresh
@@ -169,7 +172,7 @@ def _record_passes(db: Session, run: TestRun, browser: str, tried: dict[str, Sce
         for f in db.scalars(select(Finding).where(
                 Finding.project_id == run.project_id, Finding.environment_id == run.environment_id, Finding.scenario_id.in_(passed),
                 Finding.key.startswith(f"compat:{browser}:", autoescape=True), Finding.status.in_(["open", "triaged", "fixed"]))):
-            close_if_fixed(run, f)
+            close_if_fixed(db, run, f)
 
 
 def config_for(key: str, scenario_id: str) -> dict[str, Any]:

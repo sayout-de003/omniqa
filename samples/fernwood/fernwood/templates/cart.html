@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Cart{% endblock %}
+{% block main %}
+<h1>Your cart</h1>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if cart.lines %}
+<div class="columns">
+  <div>
+    <div class="scroll" tabindex="0" role="region" aria-label="Items in your cart">
+    <table>
+      <thead><tr><th>Product</th><th>Quantity</th><th class="number">Total</th><th>Remove</th></tr></thead>
+      <tbody>
+      {% for x in cart.lines %}
+      <tr>
+        <td><a href="/products/{{ x.id }}">{{ x.name }}</a>{% if x.quantity > x.stock %}<br><span class="error">Only {{ x.stock }} in stock</span>{% endif %}</td>
+        <td><form method="post" action="/cart/update" class="row">
+          <input type="hidden" name="product_id" value="{{ x.id }}">
+          <input name="quantity" type="number" min="1" max="20" value="{{ x.quantity }}" required class="quantity" aria-label="Quantity of {{ x.name }}">
+          <button class="plain" aria-label="Update {{ x.name }}">Update</button></form></td>
+        <td class="number">{{ x.line_cents | money }}</td>
+        <td><form method="post" action="/cart/remove"><input type="hidden" name="product_id" value="{{ x.id }}"><button class="plain" aria-label="Remove {{ x.name }}">Remove</button></form></td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    <form method="post" action="/cart/coupon" class="row">
+      <label for="code">Coupon code</label>
+      <input id="code" name="code" maxlength="30" value="{{ code or '' }}" required>
+      <button class="plain">Apply coupon</button>
+    </form>
+  </div>
+  <aside class="panel summary" aria-label="Order summary">
+    {% include "totals.html" %}
+    {% if cart.coupon %}<form method="post" action="/cart/coupon/remove"><button class="plain">Remove coupon</button></form>{% endif %}
+    <p><a class="button" href="/checkout">Go to checkout</a></p>
+  </aside>
+</div>
+{% else %}<p>Your cart is empty. <a href="/products">Browse products</a></p>{% endif %}
+{% endblock %}

@@ -27,7 +27,7 @@ from .drafting import diff_file, new_test, to_patch
 MAX_PATCH = 500_000
 _OPEN = ("proposed", "verified", "verification_failed")
 _NOT_A_CODE_DEFECT = (FindingClassification.FLAKY_TEST, FindingClassification.UNVERIFIED, FindingClassification.INFRASTRUCTURE_FAILURE,
-                      FindingClassification.ENVIRONMENT_FAILURE)
+                      FindingClassification.ENVIRONMENT_FAILURE, FindingClassification.EXPECTED_BEHAVIOR)
 
 
 def pick_repository(db: Session, f: Finding, repository_id: str | None) -> tuple[Repository, str]:

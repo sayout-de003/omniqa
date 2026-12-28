@@ -21,7 +21,7 @@ MAX_WAITING_FORKS = 20  # per repository: strangers can open pull requests
 DEFAULT_GATE: dict[str, Any] = {
     "critical_scenarios_pass": True, "no_open_critical_findings": True, "no_new_high_security_findings": True,
     "api_contract_tests_pass": True, "no_regressions": True, "require_complete_run": False,
-    "max_open_high_findings": None, "min_feature_coverage_percent": None,
+    "max_open_high_findings": None, "min_feature_coverage_percent": None, "require_readiness": False, "min_quality_index": None,
 }
 CONFIRMED = {"confirmed_bug", "regression", "security_vulnerability", "performance_degradation", "visual_defect",
              "accessibility_defect"}
@@ -32,13 +32,15 @@ def evaluate_gate(db: Session, run: m.TestRun, status: str) -> dict[str, Any]:
     evaluated fails its rule, because an unknown result is not a pass."""
     if run.kind == "discovery" or status == RunStatus.CANCELLED:
         return {"passed": None, "rules": []}
+    from ..defect_intelligence import counting
+
     project = db.get_one(m.Project, run.project_id)
     policy = {**DEFAULT_GATE, **{k: v for k, v in project.quality_gate.items() if k in DEFAULT_GATE}}
     E, S, F = m.ScenarioExecution, m.Scenario, m.Finding
     tests = [tuple(r) for r in db.execute(select(E, S).join(S, S.id == E.scenario_id).where(
         E.run_id == run.id, E.purpose == "test"))]
     counted = [(e, s) for e, s in tests if not s.quarantined]
-    findings = list(db.scalars(select(F).where(F.project_id == run.project_id, F.status.in_(["open", "triaged"]))))
+    findings = list(db.scalars(select(F).where(F.project_id == run.project_id, F.status.in_(["open", "triaged"]), counting.counted())))
     regression = db.scalar(select(m.RegressionResult).where(m.RegressionResult.run_id == run.id))
     rules: list[dict[str, Any]] = []
 
@@ -82,6 +84,19 @@ def evaluate_gate(db: Session, run: m.TestRun, status: str) -> dict[str, Any]:
         minimum = float(policy["min_feature_coverage_percent"])
         rule("min_feature_coverage_percent", f"At least {minimum:g}% of features exercised",
              [f"{percent if percent is not None else 'not measured'}"] if percent is None or percent < minimum else [])
+    if policy["require_readiness"] or policy["min_quality_index"] is not None:
+        from ..quality.service import for_run
+
+        quality = for_run(db, run.id)
+        if policy["require_readiness"]:
+            rule("require_readiness", "The readiness policy is met",
+                 [f"{r['description']}: {'not known' if r['result'] == 'unknown' else 'not met'}" + (f" ({r['detail']})" if r["detail"] else "")
+                  for r in quality.readiness.get("rules", []) if r["result"] != "pass"]
+                 or ([] if quality.readiness.get("ready") else ["The policy has no rules."]) if quality else ["The run was not assessed."])
+        if policy["min_quality_index"] is not None:
+            least, index = float(policy["min_quality_index"]), quality.index if quality else None
+            rule("min_quality_index", f"The quality index is at least {least:g}",
+                 [f"{index:g}" if index is not None else "Too little was tested for an index."] if index is None or index < least else [])
     return {"passed": all(r["passed"] for r in rules), "rules": rules}
 
 

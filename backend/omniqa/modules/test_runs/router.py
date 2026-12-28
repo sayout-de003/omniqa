@@ -62,7 +62,8 @@ class RunConfig(BaseModel):
     changed_files: list[str] = Field([], max_length=5000)
     max_scenarios: int | None = Field(None, ge=1, le=2000)
     max_parallel: int | None = Field(None, ge=1, le=20)
-    audits: list[Literal["accessibility", "visual", "security_headers", "performance", "layout"]] | None = None
+    audits: list[Literal["accessibility", "visual", "security_headers", "performance", "layout", "ux"]] | None = Field(
+        None, description="Default: all of them. A run that is not a full run leaves out ux")
     checks: list[Literal["database", "load", "rules", "dependencies"]] | None = Field(
         None, description="Checks to include. Default: the ones enabled for the project")
     visual: VisualConfig = VisualConfig()

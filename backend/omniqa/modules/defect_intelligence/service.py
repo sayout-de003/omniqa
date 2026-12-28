@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from ...core.errors import NotFound
 from ...db.models import (
+    BusinessRule,
     EvidenceAsset,
     Feature,
     Finding,
@@ -30,13 +31,15 @@ from ...db.models import (
     ScenarioVersion,
     TestRun,
 )
-from . import classify
+from . import classify, counting
 from .correlate import Correlation, SourceIndex, correlate, reported
+from .verify import RunFacts, ask_for_opinion, verify
 
 R = ExecutionResultStatus
 CLOSED = ("fixed", "verified_fixed")
 # A later, weaker sighting must not lower what an earlier run established.
-_STRENGTH = {FindingClassification.UNVERIFIED: 0, FindingClassification.FLAKY_TEST: 1, FindingClassification.POTENTIAL_BUG: 2}
+_STRENGTH = {FindingClassification.UNVERIFIED: 0, FindingClassification.FLAKY_TEST: 1, FindingClassification.POTENTIAL_BUG: 2,
+             FindingClassification.EXPECTED_BEHAVIOR: 0, FindingClassification.IMPROVEMENT: 0, FindingClassification.UX_CONCERN: 2}
 
 
 def _run(db: Session, run_id: str) -> TestRun:
@@ -77,6 +80,7 @@ def _upsert(db: Session, run: TestRun, key: str, verdict: classify.Verdict, **va
         reopened = f.status in CLOSED and verdict.classification not in (FindingClassification.FLAKY_TEST, FindingClassification.UNVERIFIED)
         if reopened:
             fresh, f.status = True, "open"
+            f.verification = {}  # what an earlier run showed was fixed since
             if verdict.classification == FindingClassification.CONFIRMED_BUG:
                 judged["classification"] = FindingClassification.REGRESSION
         weaker = _STRENGTH.get(verdict.classification, 3) < _STRENGTH.get(f.classification, 3)
@@ -94,6 +98,21 @@ def _upsert(db: Session, run: TestRun, key: str, verdict: classify.Verdict, **va
     db.flush()
     _graph(db, f)
     return f, fresh
+
+
+def _impact(db: Session, project_id: str, verdict: classify.Verdict, *, feature_id: str | None, category: str | None = None,
+            rule_keys: Iterable[str] = ()) -> str:
+    keys = list(rule_keys)
+    feature = db.get(Feature, feature_id) if feature_id else None
+    rules = db.execute(select(BusinessRule.statement, BusinessRule.provenance, BusinessRule.status).where(
+        BusinessRule.project_id == project_id, BusinessRule.key.in_(keys), BusinessRule.status != "rejected").order_by(BusinessRule.key)).all() if keys else []
+    return classify.impact(severity=verdict.severity, classification=verdict.classification, category=category, rules=[tuple(x) for x in rules],
+                           feature=feature.name if feature else "", feature_risk=feature.risk if feature else "")
+
+
+def second_look(db: Session, f: Finding, facts: RunFacts) -> None:
+    f.root_cause = classify.causes(f.root_cause, expected=f.expected, actual=f.actual, title=f.title, reproduced=f.reproduced_count > 1)
+    verify(db, f, facts)
 
 
 def _graph(db: Session, f: Finding) -> None:
@@ -146,21 +165,31 @@ def observation_key(o: Observation) -> str:
 def process_observations(db: Session, run_id: str, observations: list[Observation]) -> list[str]:
     run = _run(db, run_id)
     index = source_index(db, run.project_id) if observations else None
-    ids: dict[str, None] = {}
+    ids: dict[str, bool] = {}
     for o in observations:
         failed = [{"method": o.data.get("method"), "route": o.data.get("route"), "url": o.data.get("url"), "status": o.data.get("status"),
                    "body": o.data.get("body") or o.data.get("body_excerpt")}] if o.kind == "server_error" else []
         c = correlate(index, failed_requests=failed, console_errors=[o.detail, str(o.data.get("stack") or "")] if o.kind == "js_exception" else [])
+        claimed, feature_id = str(o.data.get("classification") or ""), _feature_for(db, run.project_id, o.page_url)
+        verdict = classify.judge_observation(o.kind, o.severity, o.evidence_level, o.data.get("confidence"), claimed)
         f, fresh = _upsert(
-            db, run, observation_key(o), classify.judge_observation(o.kind, o.severity, o.evidence_level, o.data.get("confidence")),
+            db, run, observation_key(o), verdict,
+            dimension=classify.dimension(kind=o.kind, classification=verdict.classification, claimed=str(o.data.get("dimension") or "")),
+            impact=_impact(db, run.project_id, verdict, feature_id=feature_id),
             title=o.title, description=o.detail, page_url=o.page_url, expected=str(o.data.get("expected") or ""),
-            actual=str(o.data.get("actual") or o.detail), reproduction=o.reproduction, feature_id=_feature_for(db, run.project_id, o.page_url),
+            actual=str(o.data.get("actual") or o.detail), reproduction=o.reproduction, feature_id=feature_id,
             source_refs=[x.dump() for x in c.locations] + reported(o.data), root_cause=c.root_cause(),
             **({"remediation": str(o.data["fix"])[:2000]} if o.data.get("fix") else {}))
         _attach(db, f, o.evidence_ids)
-        if fresh:
+        ids[f.id] = ids.get(f.id, False) or fresh
+    facts = RunFacts.load(db, run) if ids else None
+    for fid in ids:
+        second_look(db, db.get(Finding, fid), facts)
+    if ids:
+        counting.link_causes(db, run)
+    for fid, fresh in ids.items():
+        if fresh and counting.counts(f := db.get(Finding, fid)):
             _alert(db, f)
-        ids[f.id] = None
     db.flush()
     return list(ids)
 
@@ -225,22 +254,29 @@ def investigate(db: Session, run_id: str) -> list[str]:
                 db, run, key, verdict, title=_title(scenario.title, lead, first, flaky), description=first.summary or spec.objective,
                 page_url=page, expected=lead.expected or lead.assertion.description, actual=lead.actual, reproduction=_steps(spec),
                 feature_id=scenario.feature_id, scenario_id=scenario.id, reproduced_count=1 + len(again), attempted_count=1 + len(judged),
-                source_refs=[x.dump() for x in c.locations], root_cause=c.root_cause())
+                source_refs=[x.dump() for x in c.locations], root_cause=c.root_cause(),
+                dimension=classify.dimension(category=scenario.category, rule_keys=spec.rule_keys, classification=verdict.classification),
+                impact=_impact(db, run.project_id, verdict, feature_id=scenario.feature_id, category=scenario.category, rule_keys=spec.rule_keys))
             findings[f.id] = findings.get(f.id, False) or fresh
         _attach(db, f, db.scalars(select(EvidenceAsset.id).where(EvidenceAsset.scenario_execution_id.in_([e.id, *(x.id for x in repeats)]))))
-    for fid, fresh in findings.items():
-        f = db.get(Finding, fid)
-        if fresh:
-            _alert(db, f)
-        if run.config.get("use_llm", True) and f.classification != FindingClassification.FLAKY_TEST:
-            hypothesize(db, f, run_id=run.id, index=index)
+    own = set(findings)
     if run.config.get("compatibility"):
         from . import compatibility
 
         for fid, fresh in compatibility.investigate(db, run, index or source_index(db, run.project_id)).items():
             findings.setdefault(fid, fresh)
-            if fresh:
-                _alert(db, db.get(Finding, fid))
+    facts = RunFacts.load(db, run)
+    for fid in findings:
+        second_look(db, db.get(Finding, fid), facts)
+    counting.link_causes(db, run)
+    for fid, fresh in findings.items():
+        f = db.get(Finding, fid)
+        if fresh and counting.counts(f):
+            _alert(db, f)
+        # One explanation per cause is enough, and none for what does not count.
+        if fid in own and run.config.get("use_llm", True) and f.classification != FindingClassification.FLAKY_TEST and counting.counts(f):
+            ask_for_opinion(db, f, run_id=run.id)
+            hypothesize(db, f, run_id=run.id, index=index)
     _record_passes(db, run)
     db.flush()
     return list(findings)
@@ -296,14 +332,15 @@ def _record_passes(db: Session, run: TestRun) -> None:
     for f in db.scalars(select(Finding).where(Finding.project_id == run.project_id, Finding.environment_id == run.environment_id,
                                               Finding.scenario_id.in_([s for s, _ in passed]), Finding.status.in_(["open", "triaged", "fixed"]),
                                               Finding.key.not_like("compat:%"))):  # a pass here says nothing about another browser
-        close_if_fixed(run, f)
+        close_if_fixed(db, run, f)
 
 
-def close_if_fixed(run: TestRun, f: Finding) -> None:
+def close_if_fixed(db: Session, run: TestRun, f: Finding) -> None:
     """A pass alone can be luck. It proves a fix when someone reported one or when a different build was tested."""
     other_build = any(new and old and new != old for new, old in ((run.commit_sha, f.commit_sha), (run.application_version, f.application_version)))
     if f.last_run_id != run.id and f.classification != FindingClassification.FLAKY_TEST and (f.status == "fixed" or other_build or run.kind == "verify"):
         f.status, f.last_run_id = "verified_fixed", run.id
+        counting.release(db, f)
 
 
 # ---------------------------------------------------------------- optional model hypothesis

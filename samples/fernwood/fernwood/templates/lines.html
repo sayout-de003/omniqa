@@ -1,0 +1,16 @@
+<div class="scroll" tabindex="0" role="region" aria-label="Ordered items">
+<table>
+  <thead><tr><th>Product</th><th class="number">Quantity</th><th class="number">Price</th><th class="number">Total</th></tr></thead>
+  <tbody>
+  {% for x in lines %}<tr><td>{{ x.name }}</td><td class="number">{{ x.quantity }}</td><td class="number">{{ x.price_cents | money }}</td><td class="number">{{ (x.price_cents * x.quantity) | money }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<dl>
+  <dt>Items</dt><dd>{{ o.subtotal_cents | money }}</dd>
+  {% if o.discount_cents %}<dt>Coupon {{ o.coupon_code }}</dt><dd>-{{ o.discount_cents | money }}</dd>{% endif %}
+  <dt>Shipping</dt><dd>{{ o.shipping_cents | money if o.shipping_cents else "Free" }}</dd>
+  <dt>Total</dt><dd>{{ o.total_cents | money }}</dd>
+  {% if o.refunded_cents %}<dt>Refunded</dt><dd>{{ o.refunded_cents | money }}</dd>{% endif %}
+</dl>

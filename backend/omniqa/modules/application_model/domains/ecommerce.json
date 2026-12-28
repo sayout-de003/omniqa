@@ -1,0 +1,16 @@
+{"key": "ecommerce", "name": "online shop",
+ "strong": ["cart", "basket", "checkout", "add to cart", "shipping address", "coupon", "wishlist", "sku", "storefront", "order item", "line item", "shipping method", "promo code", "product variant"],
+ "weak": ["product", "order", "stock", "inventory", "price", "refund", "discount", "category", "shipping", "delivery", "payment", "return", "catalog", "quantity"],
+ "risks": [
+  {"key": "price_tampering", "title": "Price taken from the client", "question": "Does the server calculate prices and totals itself, whatever the request says?", "applies_to": ["checkout", "order", "cart", "price"], "techniques": ["calculation", "ui_and_api"], "dimension": "business_logic"},
+  {"key": "overselling", "title": "Selling more than there is", "question": "Can two buyers both get the last item?", "applies_to": ["stock", "inventory", "checkout", "order", "product"], "techniques": ["last_item", "simultaneous_requests"], "dimension": "data_integrity"},
+  {"key": "double_order", "title": "Ordering twice", "question": "Does a second click or a repeated request create a second order or payment?", "applies_to": ["checkout", "order", "payment"], "techniques": ["double_submit", "repeated_request", "retry"], "dimension": "reliability"},
+  {"key": "coupon_abuse", "title": "Discount used more than allowed", "question": "Can a code be used twice, stacked, after its end, or make the total negative?", "applies_to": ["coupon", "discount", "voucher", "promo"], "techniques": ["repeated_request", "simultaneous_requests", "boundary"], "dimension": "business_logic"},
+  {"key": "refund_excess", "title": "Refunding more than was paid", "question": "Do partial refunds together stay within the amount that was paid?", "applies_to": ["refund", "return", "payment"], "techniques": ["boundary", "repeated_request", "simultaneous_requests"], "dimension": "business_logic"},
+  {"key": "order_privacy", "title": "Orders of other customers", "question": "Can a customer open an order or an address of somebody else by its number?", "applies_to": ["order", "address", "invoice"], "techniques": ["ownership", "other_role_in"], "dimension": "security"}],
+ "typical_rules": [
+  {"key": "total", "statement": "The total of an order is the sum of its items minus discounts plus shipping and tax.", "applies_to": ["order", "cart"]},
+  {"key": "refund_limit", "statement": "Refunds for an order never exceed what was paid for it.", "applies_to": ["refund"]},
+  {"key": "stock", "statement": "Stock never becomes negative.", "applies_to": ["stock", "inventory"]},
+  {"key": "cancel_shipped", "statement": "An order that was shipped cannot be cancelled like one that is still open.", "applies_to": ["order"]},
+  {"key": "coupon_once", "statement": "A code with a limit cannot be used more often than the limit allows.", "applies_to": ["coupon", "voucher", "promo"]}]}

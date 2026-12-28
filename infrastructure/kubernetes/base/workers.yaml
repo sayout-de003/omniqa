@@ -17,7 +17,7 @@ spec:
             - {name: OMNIQA_WORKER_API_URL, value: "http://api.omniqa:8400"}
             - {name: OMNIQA_WORKER_CHROMIUM_SANDBOX, value: "false"} # the pod is the boundary; use gVisor or Kata nodes
             - name: OMNIQA_WORKER_OPERATIONS
-              value: '["browser.discover","browser.execute_scenario","browser.audit","api.execute_scenario","repository.analyze","connection.check","database.check","performance.load","security.scan"]'
+              value: '["browser.discover","browser.execute_scenario","browser.audit","api.execute_scenario","repository.analyze","connection.check","database.check","performance.load","security.scan","logic.stateful"]'
             - {name: OMNIQA_WORKER_HEALTH_FILE, value: /tmp/alive}
           envFrom: [{secretRef: {name: omniqa-worker}}]
           # The worker touches the file while it lives, also during a job and while the API is away.

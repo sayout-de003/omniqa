@@ -3,6 +3,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends
 from omniqa_contracts.enums import FindingClassification, Severity
+from omniqa_contracts.quality import Dimension
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -18,7 +19,7 @@ from ...db.models import (
     RepairProposal,
     Scenario,
 )
-from . import compatibility, service
+from . import classify, compatibility, counting, service
 
 router = APIRouter()
 
@@ -44,8 +45,17 @@ class FindingOut(BaseModel):
     application_version: str | None
     commit_sha: str | None
     assignee_id: str | None
+    dimension: str = Field("", description="quality.Dimension")
+    verdict: str = Field("", description="Of the second look: upheld, doubtful or rejected. Empty = not looked at")
+    same_cause_as: str | None = Field(None, description="The finding that counts for this cause")
+    counts: bool = Field(True, description="False for rejected findings, advice, intended behaviour and repeated causes")
     created_at: datetime
     updated_at: datetime
+
+
+def _out(f: Finding) -> FindingOut:
+    return FindingOut.model_validate(f, from_attributes=True).model_copy(update={
+        "verdict": (f.verification or {}).get("verdict", ""), "same_cause_as": (f.root_cause or {}).get(counting.LINK), "counts": counting.counts(f)})
 
 
 class FindingList(BaseModel):
@@ -70,6 +80,8 @@ class FindingDetail(FindingOut):
     root_cause: dict[str, Any]
     remediation: str
     dismiss_reason: str
+    impact: str
+    verification: dict[str, Any] = Field(description="verdict, reason, checks [{name, passed, detail}], before, opinion")
     evidence: list[EvidenceRef]
     repair_proposal_ids: list[str]
 
@@ -103,8 +115,8 @@ def _get(ctx: Ctx, finding_id: str, *, write: bool = False) -> Finding:
 def _detail(ctx: Ctx, f: Finding) -> FindingDetail:
     evidence = ctx.db.scalars(select(EvidenceAsset).join(FindingEvidence, FindingEvidence.evidence_id == EvidenceAsset.id).where(
         FindingEvidence.finding_id == f.id).order_by(EvidenceAsset.id))
-    base = FindingOut.model_validate(f, from_attributes=True).model_dump()
-    return FindingDetail(**base, **{k: getattr(f, k) for k in ("expected", "actual", "reproduction", "source_refs", "root_cause", "remediation", "dismiss_reason")},
+    base = _out(f).model_dump()
+    return FindingDetail(**base, **{k: getattr(f, k) for k in ("expected", "actual", "reproduction", "source_refs", "root_cause", "remediation", "dismiss_reason", "impact", "verification")},
                          evidence=[EvidenceRef.model_validate(e, from_attributes=True) for e in evidence],
                          repair_proposal_ids=list(ctx.db.scalars(select(RepairProposal.id).where(RepairProposal.finding_id == f.id).order_by(RepairProposal.id.desc()))))
 
@@ -112,16 +124,20 @@ def _detail(ctx: Ctx, f: Finding) -> FindingDetail:
 @router.get("/projects/{project_id}/findings", response_model=FindingList)
 def list_findings(project_id: str, page: Page, ctx: Annotated[Ctx, Depends(require("projects:read"))],
                   status: str | None = None, severity: Severity | None = None, classification: FindingClassification | None = None,
-                  confidence: str | None = None, run_id: str | None = None, feature_id: str | None = None, assignee_id: str | None = None, q: str | None = None):
+                  confidence: str | None = None, run_id: str | None = None, feature_id: str | None = None, assignee_id: str | None = None, q: str | None = None,
+                  dimension: Dimension | None = None, verdict: Literal["upheld", "doubtful", "rejected"] | None = None, counted: bool | None = None):
     ctx.get(Project, project_id)
     stmt = select(Finding).where(Finding.project_id == project_id, Finding.organization_id == ctx.org_id)
     for column, value in ((Finding.status, status), (Finding.severity, severity), (Finding.classification, classification), (Finding.confidence, confidence),
-                          (Finding.last_run_id, run_id), (Finding.feature_id, feature_id), (Finding.assignee_id, assignee_id)):
+                          (Finding.last_run_id, run_id), (Finding.feature_id, feature_id), (Finding.assignee_id, assignee_id),
+                          (Finding.dimension, dimension), (Finding.verification["verdict"].astext, verdict)):
         if value is not None:
             stmt = stmt.where(column == value)
+    if counted is not None:
+        stmt = stmt.where(counting.counted() if counted else ~counting.counted())
     if q:
         stmt = stmt.where(Finding.title.icontains(q, autoescape=True))
-    return paginate(ctx.db, stmt, Finding, page, lambda f: FindingOut.model_validate(f, from_attributes=True))
+    return paginate(ctx.db, stmt, Finding, page, _out)
 
 
 @router.get("/findings/{finding_id}")
@@ -139,6 +155,8 @@ def update_finding(finding_id: str, body: FindingPatch, ctx: Annotated[Ctx, Depe
     for k, v in changes.items():
         if v is not None or k == "assignee_id":
             setattr(f, k, v)
+    if f.status == "fixed":
+        counting.release(ctx.db, f)
     ctx.audit("finding.update", "finding", f.id, **body.model_dump(exclude_unset=True, mode="json"))
     ctx.db.flush()
     return _detail(ctx, f)
@@ -154,7 +172,9 @@ def investigate(finding_id: str, ctx: Annotated[Ctx, Depends(require("findings:w
     c = service.recorrelate(ctx.db, f, index)
     if c.locations:
         f.source_refs = [x.dump() for x in c.locations]
-    f.root_cause = c.root_cause() or {k: v for k, v in f.root_cause.items() if k != "hypothesis"}
+    link = {k: v for k, v in f.root_cause.items() if k == counting.LINK}
+    found = c.root_cause() or {k: v for k, v in f.root_cause.items() if k != "hypothesis"}
+    f.root_cause = classify.causes(found, expected=f.expected, actual=f.actual, title=f.title, reproduced=f.reproduced_count > 1) | link
     service.hypothesize(ctx.db, f, index=index)
     ctx.audit("finding.investigate", "finding", f.id)
     ctx.db.flush()
@@ -183,6 +203,7 @@ def verify(finding_id: str, ctx: Annotated[Ctx, Depends(require("runs:execute"))
 def dismiss(finding_id: str, body: Dismissal, ctx: Annotated[Ctx, Depends(require("findings:write"))]) -> FindingDetail:
     f = _get(ctx, finding_id, write=True)
     f.status, f.dismiss_reason = "dismissed", body.reason
+    counting.release(ctx.db, f)
     ctx.audit("finding.dismiss", "finding", f.id, reason=body.reason)
     ctx.db.flush()
     return _detail(ctx, f)

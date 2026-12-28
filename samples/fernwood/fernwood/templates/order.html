@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Order {{ o.id }}{% endblock %}
+{% block main %}
+<h1>Order {{ o.id }}</h1>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<p>Status: <strong>{{ o.status }}</strong></p>
+{% include "lines.html" %}
+<p>Delivery to {{ o.name }}, {{ o.address }}. Paid with the card ending in {{ o.card_last4 }}.</p>
+<div class="row">
+  <a href="/orders/{{ o.id }}/invoice">Invoice</a>
+  {% if can_cancel %}<form method="post" action="/orders/{{ o.id }}/cancel" data-confirm="Cancel this order and refund the payment?"><button class="danger">Cancel order</button></form>{% endif %}
+  {% if next_status and user.role != "customer" %}<form method="post" action="/orders/{{ o.id }}/advance"><button>Mark as {{ next_status }}</button></form>{% endif %}
+</div>
+{% if o.status == "delivered" and user.role != "customer" %}
+<h2>Refund</h2>
+<form method="post" action="/orders/{{ o.id }}/refund" class="row" data-confirm="Refund this amount?">
+  <label for="amount">Amount in euros (at most {{ "%.2f" | format((o.total_cents - o.refunded_cents) / 100) }})</label>
+  <input id="amount" name="amount" inputmode="decimal" required>
+  <button>Refund</button>
+</form>
+{% endif %}
+<p><a href="/orders">Back to orders</a></p>
+{% endblock %}

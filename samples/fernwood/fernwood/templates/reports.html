@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Sales report{% endblock %}
+{% block main %}
+<h1>Sales report</h1>
+<dl>
+  <dt>Orders</dt><dd>{{ sales.orders }}</dd>
+  <dt>Revenue</dt><dd>{{ sales.revenue_cents | money }}</dd>
+  <dt>Refunds</dt><dd>{{ sales.refunds_cents | money }}</dd>
+  <dt>Net revenue</dt><dd>{{ sales.net_cents | money }}</dd>
+</dl>
+<h2>All orders by status</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Orders by status">
+<table>
+  <thead><tr><th>Status</th><th class="number">Orders</th><th class="number">Total</th></tr></thead>
+  <tbody>{% for r in by_status %}<tr><td>{{ r.status }}</td><td class="number">{{ r.orders }}</td><td class="number">{{ r.total | money }}</td></tr>{% endfor %}</tbody>
+</table>
+</div>
+{% endblock %}

@@ -1,4 +1,5 @@
-"""Page audits: accessibility, keyboard use, visual comparison, security headers, performance and layout."""
+"""Page audits: accessibility, keyboard use, visual comparison, security headers, performance, layout and the
+facts for the UX review."""
 
 import hashlib
 from collections.abc import Callable
@@ -19,6 +20,7 @@ from .images import CHANGED_SHARE, compare_images
 from .keyboard import KeyboardAudit
 from .login import dismiss_consent, login
 from .session import BrowserSession, is_crash
+from .ux import capture_page
 
 IMPACT = {"critical": Severity.HIGH, "serious": Severity.MEDIUM, "moderate": Severity.LOW, "minor": Severity.INFO}
 # "Poor" thresholds of the published Core Web Vitals, plus a TTFB of 1.8 s.
@@ -77,6 +79,8 @@ class Auditor:
             self.visual(url, route)
             if self.ctx.input.reduced_motion and first_viewport:
                 self.reduced_motion(url, route)
+        if "ux" in checks:  # last, because it uses the page
+            capture_page(s, url, self.role, act=first_viewport)
 
     # ---- performance
     def performance(self, url: str, route: str) -> None:

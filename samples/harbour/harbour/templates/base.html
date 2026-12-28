@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} - Harbour</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <a class="brand" href="/">Harbour</a>
+    <nav aria-label="Main">
+      {% if user %}
+      <a href="/dashboard">Dashboard</a>
+      <a href="/rooms">Rooms</a>
+      <a href="/bookings">Bookings</a>
+      <a href="/account">Account</a>
+      <a href="/transfers">Send money</a>
+      {% if user.role == "manager" %}<a href="/reports/rooms">Room report</a>{% endif %}
+      {% endif %}
+      <a href="/help">Help</a>
+    </nav>
+    {% if user %}<form method="post" action="/logout"><button class="plain">Sign out</button></form>
+    {% else %}<a href="/login">Sign in</a>{% endif %}
+  </header>
+  <main id="main">
+    {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+    {% block main %}{% endblock %}
+  </main>
+  <footer><p class="muted">Harbour sports and meeting centre</p></footer>
+  {% block after %}{% endblock %}
+</body>
+</html>

@@ -30,7 +30,7 @@ def compare(db: Session, run_id: str) -> RegressionResult | None:
     now = _results(db, run_id)
     earlier = db.scalars(select(TestRun).where(
         TestRun.project_id == run.project_id, TestRun.environment_id == run.environment_id, TestRun.id < run.id,
-        TestRun.status.in_([RunStatus.COMPLETED, RunStatus.PARTIAL]), TestRun.kind.not_in(["discovery", "verify"]),
+        TestRun.status.in_([RunStatus.COMPLETED, RunStatus.PARTIAL]), TestRun.kind.not_in(["discovery", "verify", "mission"]),
     ).order_by(TestRun.id.desc()).limit(20))
     baseline, before = None, {}
     for r in earlier:

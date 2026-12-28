@@ -2,17 +2,24 @@
 
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
+from urllib.parse import urlsplit
 
 from omniqa_contracts.enums import EvidenceType
 from omniqa_contracts.enums import ExecutionResultStatus as Status
+from omniqa_contracts.enums import FailureClassification as F
 from omniqa_contracts.protocol import StepResult
+from omniqa_contracts.quality import Persona
 from omniqa_contracts.scenario import (
     Assertion,
     Click,
+    Conditions,
     Download,
     Drag,
     Extract,
+    Fault,
     Fill,
     FindRecord,
     GoBack,
@@ -26,22 +33,27 @@ from omniqa_contracts.scenario import (
     SetChecked,
     Step,
     Target,
+    Together,
     Upload,
+    UseSession,
     WaitFor,
 )
 from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from ..common import absolute, compare, route_of
 from ..errors import EnvironmentFailure, InfrastructureError, PolicyBlocked, SignInNotAccepted, TestDefect
-from ..http_client import Auth, is_login_route
+from ..http_client import Auth, HttpResult, is_login_route
 from ..runtime import JobContext
 from ..scenario_runner import ScenarioRunner, Verdict, regex_found, unsupported_check, unsupported_step
+from .by_keyboard import Keyboard
 from .dom import FIELD_INVALID, SIGNED_IN
 from .downloads import SavedFile, save
 from .focus import focus_shown
 from .locate import candidates, describe, find, matches
 from .login import PASSWORD, dismiss_consent, login, storage_tokens
+from .network import Traffic, by_application
 from .records import (
     Before,
     Found,
@@ -57,9 +69,14 @@ from .session import BrowserSession, is_crash
 
 
 class BrowserRunner(ScenarioRunner):
+    PER_SESSION = (*ScenarioRunner.PER_SESSION, "s", "tab", "http_is_last", "signed_in_seen", "sent", "record", "file", "_file_of")
+
     def __init__(self, ctx: JobContext, s: BrowserSession):
         super().__init__(ctx)
         self.s = s
+        self.opened = [s]  # one for each visitor. Tabs of the same visitor share theirs
+        self.tab: tuple[Page | None, HttpResult | None] = (None, None)  # page and last document while another tab is used
+        self.persona = self.spec.persona
         self.before: tuple[str, int] = ("", 0)
         self.changed = False
         self.http_is_last = False
@@ -77,11 +94,24 @@ class BrowserRunner(ScenarioRunner):
 
     # ---- actions
     def perform(self, a) -> None:
-        self.before = self.s.mark()
-        self.http_is_last = False
-        try:
+        with self._explained():
+            self.before = self.s.mark()
+            self.http_is_last = False
             self._act(a)
             self.s.follow_popup()
+            if problem := self.s.traffic.problem:
+                self.s.traffic.problem = None
+                raise problem
+
+    def use_session(self, a: UseSession) -> None:
+        with self._explained():
+            super().use_session(a)
+            self.before = self.s.mark()
+
+    @contextmanager
+    def _explained(self) -> Iterator[None]:
+        try:
+            yield
         except PlaywrightTimeout as e:
             # The control exists but is covered, disabled or moving. That alone does not prove a defect.
             raise TestDefect(f"The action did not complete in time: {str(e).splitlines()[0][:200]}") from None
@@ -102,9 +132,16 @@ class BrowserRunner(ScenarioRunner):
         if isinstance(a, FindRecord):
             self.record = find_record(s, a, self.sent.url, self.record)
             return
-        if isinstance(a, Click):
+        if self.persona == Persona.KEYBOARD and self._by_keyboard(a):
+            pass
+        elif isinstance(a, Click):
             target = find(page, a.target)
-            if a.double:
+            simple = a.count == 1 and a.button == "left" and not a.double
+            if simple and self.persona == Persona.IMPATIENT and target.evaluate(_SUBMITS):
+                self._rapid_clicks(target, 2)
+            elif simple and s.phone:
+                target.tap()
+            elif a.double:
                 target.dblclick(button=a.button)
             elif a.count == 1:
                 target.click(button=a.button)
@@ -128,10 +165,18 @@ class BrowserRunner(ScenarioRunner):
             box = find(page, a.target, hidden_ok=True)
             box.set_checked(a.checked, force=not box.is_visible())
         elif isinstance(a, Press):
-            find(page, a.target).press(a.key) if a.target else page.keyboard.press(a.key)
+            field = find(page, a.target) if a.target else None
+            twice = self.persona == Persona.IMPATIENT and a.key == "Enter" and (
+                field.evaluate(_ENTER_SUBMITS) if field else page.evaluate(f"() => ({_ENTER_SUBMITS})(document.activeElement)"))
+            url = page.url
+            field.press(a.key) if field else page.keyboard.press(a.key)
+            if twice and not page.is_closed() and page.url == url:
+                page.keyboard.press(a.key)
         elif isinstance(a, Upload):
             find(page, a.target, hidden_ok=True).set_input_files(
                 {"name": a.filename, "mimeType": a.mime_type, "buffer": a.content.encode()})
+        elif isinstance(a, Hover) and s.phone:
+            raise TestDefect("A phone has no pointer that can rest on something")
         elif isinstance(a, Hover):
             find(page, a.target).hover()
         elif isinstance(a, GoBack):
@@ -150,12 +195,123 @@ class BrowserRunner(ScenarioRunner):
             self._http(a)
             return
         elif isinstance(a, Extract):
-            text = find(page, Target(css=a.expression or "body")).inner_text().strip() if a.source == "text" else None
-            self.extract(a, text)
+            self._extract(a)
+            return
+        elif isinstance(a, Together):
+            self._together(a)
+            return
+        elif isinstance(a, Conditions):
+            s.traffic.set_network(a.network)
+            return
+        elif isinstance(a, Fault):
+            s.traffic.add(a)
             return
         else:
             raise unsupported_step(a.action, "browser")
         s.settle()
+
+    def _extract(self, a: Extract) -> None:
+        text, lang = None, ""
+        if a.source == "text":
+            text = find(self.s.page, Target(css=a.expression or "body")).inner_text().strip()
+        elif a.source == "number":
+            text, lang = find(self.s.page, Target(css=a.expression or "body")).evaluate(_TEXT_AND_LANGUAGE)
+        self.extract(a, text, lang)
+
+    def _by_keyboard(self, a) -> bool:
+        """Performs the step without a mouse. False: the step needs none anyway."""
+        page, keys = self.s.page, Keyboard(self.s)
+
+        if isinstance(a, Drag):
+            raise TestDefect(f"Dragging {describe(a.target)} needs a pointer")
+        if isinstance(a, Click) and (a.double or a.button == "right"):
+            raise TestDefect(f"A {'double' if a.double else 'right'} click on {describe(a.target)} has no equivalent on the keyboard")
+        if not isinstance(a, Click | Fill | Select | SetChecked | Hover | Upload) and not (isinstance(a, Press) and a.target):
+            return False
+        target, what = find(page, a.target, hidden_ok=isinstance(a, SetChecked | Upload)), describe(a.target)
+        if isinstance(a, Click):
+            keys.activate(target, what, a.count)
+        elif isinstance(a, Fill):
+            keys.fill(target, a.value, what)
+        elif isinstance(a, Select):
+            keys.select(target, a.value, what)
+        elif isinstance(a, SetChecked):
+            keys.set_checked(target, a.checked, what)
+        else:
+            keys.reach(target, what)  # for Hover that is all: what the pointer shows must also appear with the focus
+            if isinstance(a, Press):
+                page.keyboard.press(a.key)
+        return not isinstance(a, Upload)  # the file dialog itself belongs to the operating system
+
+    # ---- several visitors
+    def open_session(self, a: UseSession, origin: dict[str, Any]) -> None:
+        s: BrowserSession = origin["s"]
+        self.http_is_last = self.signed_in_seen = False
+        self.sent, self.record, self.file, self._file_of = Before(), None, None, None
+        if a.same_user_tab:
+            if a.role and a.role != origin["role"]:
+                raise TestDefect("A second tab of the same visitor cannot have a role of its own")
+            for name in ("role", "login", "guest", "signed_in_seen"):
+                setattr(self, name, origin[name])
+            self.values.account = origin["account"]
+            page = s.page
+            s.show_tab(s.open_tab(), [*s.other_tabs, page])
+            self.tab = (None, None)
+            return
+        self.s = self.opened[0].visitor(a.name)
+        self.tab = (None, None)
+        self.opened.append(self.s)
+        self.s.__enter__()
+        if a.role:
+            self._login(a.role)
+
+    def _put_away(self) -> dict[str, Any]:
+        self.tab = (self.s.page, self.s.document)
+        return super()._put_away()
+
+    def session_changed(self) -> None:
+        s, (page, document) = self.s, self.tab
+        if page is not None:
+            s.show_tab(page, [x["tab"][0] for x in self.sessions.values() if x["s"] is s and x["tab"][0] is not page])
+            s.document = document
+
+    def close_sessions(self) -> None:
+        for s in self.opened[1:]:
+            try:
+                s.__exit__(None, None, None)
+            except PlaywrightError:  # the browser is gone, and its contexts with it
+                pass
+
+    def before_cleanup(self) -> None:
+        with self._explained():
+            for s in self.opened:
+                s.traffic.clear()
+        self.persona = None  # the cleanup is ours, not a part of the test
+
+    def _together(self, a: Together) -> None:
+        urls = [absolute(self.s.base_url, r.url) for r in a.requests]
+        if len({urlsplit(u)[:2] for u in urls}) > 1:  # one visitor's cookies must not go to another host
+            raise TestDefect("Requests that are sent together must go to the same host")
+        own = self._own_identity(urls[0])
+        sent = dict(own.cookies)
+        self.responses = self.send_group(a, lambda r: r.auth_role or self.role,
+                                         lambda role: own if role == self.role else self._identity_of(role))
+        self._keep_cookies(own, sent, urls[0])
+        self.http_is_last = True
+        self.s.activity += 1
+
+    def _own_identity(self, url: str) -> Auth:
+        return Auth(storage_tokens(self.s) if self.role and self.s.page.url.startswith("http") else {},
+                    {c["name"]: c["value"] for c in self.s.context.cookies(url)})
+
+    def _identity_of(self, role: str) -> Auth:
+        account = self.ctx.account(role)
+        return self.login.auth(role) if account and account.api_login_url else self._auth_of(role)
+
+    def _keep_cookies(self, auth: Auth, sent: dict[str, str], url: str) -> None:
+        new = [{"name": k, "value": v, "url": url} for k, v in auth.cookies.items() if sent.get(k) != v]
+        if new:
+            self.s.context.add_cookies(new)
 
     def _still_signed_in(self, wanted: str) -> None:
         """A login page right after signing in means that the sign-in was not accepted. It is a result only when the step
@@ -176,7 +332,8 @@ class BrowserRunner(ScenarioRunner):
 
     def _download(self, a: Download) -> None:
         s, known = self.s, len(self.s.downloads)
-        find(s.page, a.target).click()
+        target = find(s.page, a.target)
+        Keyboard(s).activate(target, describe(a.target)) if self.persona == Persona.KEYBOARD else target.click()
         end = time.monotonic() + 15
         while len(s.downloads) == known:
             if s.guard.exceeded:
@@ -215,7 +372,10 @@ class BrowserRunner(ScenarioRunner):
             self._login(spec.user_role)
 
     def _login(self, role: str | None) -> None:
-        self.s.new_context()
+        if self.s.other_tabs:
+            self.s.clear_profile()
+        else:
+            self.s.new_context()
         self.role, self.signed_in_seen = role, False
         if role is None:
             return
@@ -233,13 +393,10 @@ class BrowserRunner(ScenarioRunner):
             self.responses = self.send_as(a, other, None if self.ctx.account(other) and self.ctx.account(other).api_login_url
                                           else lambda: self._auth_of(other))
         else:
-            auth = Auth(storage_tokens(self.s) if self.role and self.s.page.url.startswith("http") else {},
-                        {c["name"]: c["value"] for c in self.s.context.cookies(url)})
+            auth = self._own_identity(url)
             sent = dict(auth.cookies)
             self.responses = self.send_as(a, self.role, lambda: auth) if self.role else self.http.send(a, auth)
-            new = [{"name": k, "value": v, "url": url} for k, v in auth.cookies.items() if sent.get(k) != v]
-            if new:
-                self.s.context.add_cookies(new)
+            self._keep_cookies(auth, sent, url)
         self.http_is_last = True
         self.s.activity += 1
 
@@ -325,14 +482,21 @@ class BrowserRunner(ScenarioRunner):
             return ok, "the page reacts", "it changed" if ok else "nothing changed and no request was sent"
         if kind == "no_server_error":
             s.settle(3)
-            bad = [x for x in s.requests if x["status"] >= 500] + self.server_errors()
-            return not bad, "no 5xx response", f"{bad[0]['method']} {bad[0]['route']} -> {bad[0]['status']}" if bad else "none"
+            every = [x for one in self.opened for x in one.requests if x["status"] >= 500]
+            bad = [x for x in every if by_application(x)] + self.server_errors()
+            own = len(every) + len(self.server_errors()) - len(bad)
+            return not bad, "no 5xx response", (f"{bad[0]['method']} {bad[0]['route']} -> {bad[0]['status']}" if bad else
+                                                f"none, apart from {own} that the scenario injected" if own else "none")
         if kind == "no_console_error":
-            if not s.exceptions:
-                return True, "no uncaught JavaScript error", "none"
-            if s.exceptions[0]["blocked_scripts"]:
-                return None, "no uncaught JavaScript error", "scripts from hosts outside the allowed list were not loaded"
-            return False, "no uncaught JavaScript error", s.exceptions[0]["message"]
+            want, seen = "no uncaught JavaScript error", [x for one in self.opened for x in one.exceptions]
+            real = [x for x in seen if not x["after_fault"]]
+            if clear := next((x for x in real if not x["blocked_scripts"]), None):
+                return False, want, clear["message"]
+            if real:
+                return None, want, "scripts from hosts outside the allowed list were not loaded"
+            if seen:
+                return None, want, f"{seen[0]['message']}, but only after {seen[0]['after_fault']}"
+            return True, want, "none"
         if kind == "focus_visible":
             shown, actual = focus_shown(page)
             return shown, "the focused element is visible and shows its focus", actual
@@ -417,22 +581,44 @@ class BrowserRunner(ScenarioRunner):
                     raise InfrastructureError("The browser crashed") from None
 
     def finish(self) -> None:
-        r, s = self.result, self.s
+        r = self.result
+        unused = [x for s in self.opened for x in s.traffic.unused()]
+        if unused and r.status == Status.PASSED:
+            self._block(F.TEST_DEFECT, f"No request matched the fault for {unused[0]}, so its effect was not tested")
+        problem = next((s.traffic.problem for s in self.opened if s.traffic.problem), None)
+        if problem and r.status == Status.PASSED:
+            self._block(problem.classification, str(problem))
+        several = len(self.opened) > 1
+        requests = [x | ({"session": s.name} if several else {}) for s in self.opened for x in s.requests]
+        exceptions = [x | ({"session": s.name} if several else {}) for s in self.opened for x in s.exceptions]
+        console = [f"{s.name}: {x}" if several else x for s in self.opened for x in s.console_errors[:200]]
+        injected = [x for s in self.opened for x in s.traffic.injected]
+        if injected:
+            r.environment["injected"] = "; ".join(dict.fromkeys(f"{x['method']} {x['route']}: {x['answer']}" for x in injected))[:500]
+        by_app = [x for x in requests if by_application(x)]
         r.failed_requests = [{"method": x["method"], "url": x["url"], "route": x["route"], "status": x["status"],
-                              "body": s.response_body(x)} for x in s.requests if x["status"] >= 500][:20]
+                              "body": self.s.response_body(x)} for x in [y for y in by_app if y["status"] >= 500][:20]]
         r.failed_requests += [{k: x[k] for k in ("method", "url", "route", "status", "body")} for x in self.server_errors()]
         r.requests = [{"method": x["method"], "route": x["route"], "status": x["status"]}
-                      for x in [*s.requests, *self.http.log] if x.get("resource_type", "") not in _ASSETS][:300]
+                      for x in [*by_app, *self.http.log] if x.get("resource_type", "") not in _ASSETS][:300]
         # The message is the first line: findings are grouped by it. The stack leads to the source.
-        r.console_errors = [x["message"].splitlines()[0] + ("\n" + x["stack"] if x["stack"] else "") for x in s.exceptions][:50]
+        r.console_errors = [x["message"].splitlines()[0] + ("\n" + x["stack"] if x["stack"] else "") for x in exceptions
+                            if not x["after_fault"]][:50]
         self.upload_network_log([{k: v for k, v in x.items() if k not in ("response", "body")}
-                                 for x in [*s.requests, *self.http.log]])
-        if s.console_errors or s.exceptions:
-            self.ctx.upload_json(EvidenceType.CONSOLE_LOG, {"exceptions": s.exceptions, "errors": s.console_errors[:200]},
+                                 for x in [*requests, *self.http.log]], injected)
+        if console or exceptions:
+            self.ctx.upload_json(EvidenceType.CONSOLE_LOG, {"exceptions": exceptions, "errors": console[:400]},
                                  "Browser console", scenario_execution_id=self.execution_id)
-        s.finish_recordings(self.execution_id, keep_trace=r.status in (Status.FAILED, Status.BLOCKED))
+        for s in self.opened:
+            s.finish_recordings(self.execution_id, keep_trace=r.status in (Status.FAILED, Status.BLOCKED))
 
 
+# A real submit button of a form. Any other button may well do something that nobody presses twice.
+_SUBMITS = "e => { const b = e.closest('button,input'); return !!b && !!b.form && /^(submit|image)$/.test(b.type); }"
+_ENTER_SUBMITS = ("e => !!e && !!e.form && (/^(submit|image)$/.test(e.type) || "
+                  "(e.tagName === 'INPUT' && !/^(button|reset|checkbox|radio|file|color|range)$/.test(e.type)))")
+_TEXT_AND_LANGUAGE = r"""e => [/^(INPUT|TEXTAREA)$/.test(e.tagName) && e.type !== 'password' ? e.value : e.innerText || '',
+  (e.closest('[lang]') || document.documentElement).lang || '']"""
 _ASSETS = {"image", "stylesheet", "font", "media", "script", "manifest"}
 # Form values are left out: outerHTML holds attributes only, and password attributes are blanked.
 _SNAPSHOT = r"""() => { const c = document.documentElement.cloneNode(true);
@@ -451,6 +637,17 @@ def _shown_or_not(shown: bool) -> str:
 def execute_scenario(ctx: JobContext) -> dict:
     session = BrowserSession(ctx, ctx.input.base_url, video=ctx.input.record_video, trace=True)
     session.keep_downloads = True
+    spec = ctx.input.scenario
+    actions = [x.do for x in [*spec.steps, *spec.cleanup]]
+    session.phone = spec.persona == Persona.MOBILE
+    session.block_service_workers = any(isinstance(a, Fault) for a in actions)
+    if spec.persona == Persona.LOW_BANDWIDTH:
+        session.traffic = Traffic(session, "slow")
+    session.route_traffic = spec.persona == Persona.LOW_BANDWIDTH or any(isinstance(a, Fault | Conditions) for a in actions)
     with session as s:
-        return BrowserRunner(ctx, s).run().model_dump(mode="json")
+        runner = BrowserRunner(ctx, s)
+        try:
+            return runner.run().model_dump(mode="json")
+        finally:
+            runner.close_sessions()
 

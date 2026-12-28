@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Any
 
 from omniqa_contracts.discovery import DiscoveryBundle
 from omniqa_contracts.enums import Autonomy, EvidenceType, Operation
-from omniqa_contracts.scenario import HttpRequest, Login, ScenarioSpec
+from omniqa_contracts.scenario import Login, ScenarioSpec, UseSession, http_requests
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -35,10 +35,9 @@ def roles_used(spec: ScenarioSpec) -> list[str]:
     """Every role whose account a job for this scenario needs."""
     roles = {spec.user_role} if spec.user_role else set()
     for s in [*spec.steps, *spec.cleanup]:
-        if isinstance(s.do, Login) and s.do.role:
+        if isinstance(s.do, Login | UseSession) and s.do.role:
             roles.add(s.do.role)
-        if isinstance(s.do, HttpRequest) and s.do.auth_role:
-            roles.add(s.do.auth_role)
+        roles |= {r.auth_role for r in http_requests(s.do) if r.auth_role}
     return sorted(roles)
 
 
@@ -173,7 +172,11 @@ def generate_for_run(db: Session, run_id: str) -> list[str]:
         return store_generated(db, organization_id=run.organization_id, project_id=run.project_id,
                                specs=generate_mobile(bundle, platform)) if platform else []
     routes = _source_routes(db, run.project_id)
-    ids = store_generated(db, organization_id=run.organization_id, project_id=run.project_id, specs=generate(bundle, routes))
+    from ..test_design.service import design, sound
+
+    specs = generate(bundle, routes)
+    specs += sound(design(db, run_id, bundle, routes), known=specs)[0]
+    ids = store_generated(db, organization_id=run.organization_id, project_id=run.project_id, specs=specs)
     if run.config.get("use_llm", True):
         ids += _llm_additions(db, run, bundle, routes)
     return list(dict.fromkeys(ids))
@@ -182,6 +185,7 @@ def generate_for_run(db: Session, run_id: str) -> list[str]:
 def _llm_additions(db: Session, run: TestRun, bundle: DiscoveryBundle, routes: list[SourceRoute]) -> list[str]:
     from ...agents import runner
     from ...agents.contracts import SCENARIO
+    from ..test_design.service import sound, strategies
     from .proposals import Inventory
 
     if not runner.available():
@@ -196,8 +200,8 @@ def _llm_additions(db: Session, run: TestRun, bundle: DiscoveryBundle, routes: l
         inventory.context["pages"].pop()
         context["pages"] = inventory.context["pages"]
     reply = runner.run_agent(db, SCENARIO, context, organization_id=run.organization_id, project_id=run.project_id, run_id=run.id)
-    ids = store_generated(db, organization_id=run.organization_id, project_id=run.project_id,
-                          specs=inventory.build_all(reply), origin="llm") if reply else []
+    specs, _ = sound([*(inventory.build_all(reply) if reply else []), *strategies(db, run, bundle, routes)])
+    ids = store_generated(db, organization_id=run.organization_id, project_id=run.project_id, specs=specs, origin="llm")
     run.summary = {**run.summary, "llm_scenarios": len(ids)}
     return ids
 
@@ -228,12 +232,18 @@ def select_for_run(db: Session, run_id: str) -> list[str]:
     from ..mobile.service import belongs_elsewhere, platform_of
 
     platform = platform_of(db, env)
+    from ..missions.service import unproven
+
+    ideas = set() if cfg.get("scenario_ids") or cfg.get("suite_id") else unproven(db, run.project_id)
     skipped: dict[str, int] = {}
-    chosen: list[tuple[tuple[int, int, str], str]] = []
+    chosen: list[tuple[int, str, str, str | None, bool, str]] = []
     rows = db.execute(select(Scenario, ScenarioVersion).join(ScenarioVersion, (ScenarioVersion.scenario_id == Scenario.id) & (
         ScenarioVersion.version == Scenario.current_version)).where(Scenario.project_id == run.project_id))
     for s, v in rows:
         if s.state in ("archived", "disabled") or (wanted is not None and s.id not in wanted):
+            continue
+        if s.id in ideas:
+            skipped["idea_of_a_mission"] = skipped.get("idea_of_a_mission", 0) + 1
             continue
         spec = ScenarioSpec.model_validate(v.spec)
         # A scenario that was asked for by name is kept, so that the run can say why it cannot run here.
@@ -242,13 +252,13 @@ def select_for_run(db: Session, run_id: str) -> list[str]:
         if reason:
             skipped[reason] = skipped.get(reason, 0) + 1
             continue
-        risk = ["critical", "high", "medium", "low", "info"].index(s.risk)
-        chosen.append(((s.priority, risk, s.key), v.id))
-    chosen.sort()
+        chosen.append((s.priority, s.risk, s.key, s.feature_id, not spec.technique, v.id))
     limit = int(cfg.get("max_scenarios") or DEFAULT_LIMIT)
     if len(chosen) > limit:
         skipped["over_the_limit"] = len(chosen) - limit
-    picked = [vid for _, vid in chosen[:limit]]
+    from ..test_design.service import in_order, priority
+
+    picked = in_order(chosen, priority(db, run.project_id), limit)
     run.summary = {**run.summary, "selection": {"selected": len(picked), "skipped": skipped}}
     return picked
 

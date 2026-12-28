@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Account{% endblock %}
+{% block main %}
+<h1>Your account</h1>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<dl>
+  <dt>Balance</dt><dd>{{ s.balance | money }}</dd>
+  <dt>Spent in total</dt><dd>{{ s.spent | money }}</dd>
+</dl>
+<form method="post" action="/account/top-up" class="row">
+  <input type="hidden" name="key" value="{{ key }}">
+  <label for="amount">Amount in euros (10 to 200)</label>
+  <input id="amount" name="amount" inputmode="decimal" required>
+  <button>Top up</button>
+</form>
+<h2>Statement</h2>
+{% if s.rows %}
+<div class="scroll" tabindex="0" role="region" aria-label="Statement">
+<table>
+  <thead><tr><th>Date</th><th>Text</th><th class="number">Amount</th></tr></thead>
+  <tbody>{% for e in s.rows %}<tr><td>{{ e.created_at | entry_day }}</td><td>{{ e.text }}</td><td class="number">{{ e.amount_cents | money }}</td></tr>{% endfor %}</tbody>
+</table>
+</div>
+{% else %}<p>No entries here.</p>{% endif %}
+<nav aria-label="Pages of the statement" class="row">
+  {% if s.page > 1 %}<a href="/account?page={{ s.page - 1 }}">Newer</a>{% endif %}
+  <span>Page {{ s.page }} of {{ s.pages }}</span>
+  {% if s.page < s.pages %}<a href="/account?page={{ s.page + 1 }}">Older</a>{% endif %}
+</nav>
+{% endblock %}

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}{{ p.name }}{% endblock %}
+{% block main %}
+<h1>{{ p.name }}</h1>
+<dl>
+  <dt>Price</dt><dd>{{ p.price_cents | money }}</dd>
+  <dt>SKU</dt><dd>{{ p.sku }}</dd>
+  <dt>In stock</dt><dd>{{ p.stock }}</dd>
+</dl>
+{% if p.description %}<p>{{ p.description }}</p>{% endif %}
+{% if not user %}<p><a class="button" href="/login">Sign in to order</a></p>
+{% elif p.stock > 0 %}
+<form method="post" action="/cart/add" class="row">
+  <input type="hidden" name="product_id" value="{{ p.id }}">
+  <label for="quantity">Quantity</label>
+  <input id="quantity" name="quantity" type="number" min="1" max="20" value="1" required class="quantity">
+  <button>Add to cart</button>
+</form>
+{% else %}<p><button type="button" disabled>Sold out</button></p>{% endif %}
+<p><a href="/products">Back to products</a></p>
+{% endblock %}

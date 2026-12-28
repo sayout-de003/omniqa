@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block main %}
+<h1>{{ user.workspace }}</h1>
+<p class="muted">Figures of all active projects</p>
+<dl>
+  <dt>Active projects</dt><dd>{{ figures.active_projects }}</dd>
+  <dt>Open tasks</dt><dd>{{ figures.open_tasks }}</dd>
+  <dt>Done tasks</dt><dd>{{ figures.done_tasks }}</dd>
+  <dt>Open hours</dt><dd>{{ figures.open_hours }}</dd>
+  <dt>Progress</dt><dd>{{ figures.progress_percent }}%</dd>
+</dl>
+<h2>Your open tasks</h2>
+{% if mine %}<ul>{% for t in mine %}<li><a href="/projects/{{ t.project_id }}">{{ t.title }}</a>, {{ t.project }}</li>{% endfor %}</ul>
+{% else %}<p>You have no open tasks. <a href="/projects">Look at all projects</a></p>{% endif %}
+{% endblock %}

@@ -1,0 +1,14 @@
+{"key": "learning", "name": "learning platform",
+ "strong": ["lesson", "quiz", "enrollment", "curriculum", "syllabus", "gradebook", "instructor", "homework", "exam", "course progress", "flashcard", "enroll", "student"],
+ "weak": ["course", "module", "grade", "assignment", "certificate", "teacher", "class", "question", "answer", "score", "progress", "attempt", "video", "semester"],
+ "risks": [
+  {"key": "attempts", "title": "More attempts than allowed", "question": "Can reloading, a second tab or two requests give an extra attempt?", "applies_to": ["quiz", "exam", "attempt", "test"], "techniques": ["second_tab", "simultaneous_requests", "back_after_submit"], "dimension": "business_logic"},
+  {"key": "answers_exposed", "title": "Answers before the end", "question": "Does the page or the API show correct answers before the attempt is handed in?", "applies_to": ["quiz", "exam", "question", "answer"], "techniques": ["ui_and_api"], "dimension": "security"},
+  {"key": "lost_work", "title": "Lost answers", "question": "Are answers kept when the connection or the session ends in the middle?", "applies_to": ["quiz", "exam", "assignment", "homework"], "techniques": ["interruption", "offline_then_retry", "signed_out_midway"], "dimension": "reliability"},
+  {"key": "progress", "title": "Wrong progress", "question": "Is progress right after lessons are repeated, skipped, added or removed?", "applies_to": ["progress", "lesson", "course", "certificate"], "techniques": ["repeated_request", "calculation"], "dimension": "business_logic"},
+  {"key": "grade_privacy", "title": "Grades of other students", "question": "Can a student open or change grades and submissions of others?", "applies_to": ["grade", "submission", "student", "assignment"], "techniques": ["ownership", "other_role_in"], "dimension": "security"}],
+ "typical_rules": [
+  {"key": "enrolled", "statement": "Only enrolled students can open the content of a closed course.", "applies_to": ["course", "enrollment", "lesson"]},
+  {"key": "deadline", "statement": "Work cannot be handed in after the deadline unless the teacher allows it.", "applies_to": ["assignment", "homework", "exam"]},
+  {"key": "enroll_once", "statement": "A student is enrolled in a course only once.", "applies_to": ["enrollment", "course"]},
+  {"key": "score", "statement": "A score lies between zero and the maximum of the test.", "applies_to": ["quiz", "exam", "grade"]}]}

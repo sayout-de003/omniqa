@@ -79,6 +79,7 @@ class LimitRule(Rule):
     maximum: float | None = None
     exclusive: bool = False
     max_expression: str | None = None
+    of: Literal["value", "length"] = Field("value", description="length: characters of a text or entries of a list")
 
 
 class StateChange(Rule):
@@ -234,6 +235,38 @@ class UxElement(BaseModel):
     form: str | None = None
     help_text: str = Field("", description="Associated label, description or error text")
     placeholder: str = ""
+    label: str = Field("", description="The label a visitor can see beside or above a field")
+    input_type: str = ""
+    autocomplete: str = ""
+    required: bool = False
+    marked: Literal["", "required", "optional"] = Field("", description="What the screen itself says about the field")
+    filled: bool = Field(False, description="The field came with a value. The value itself is never captured")
+    href: str = Field("", description="Path of a link, without its query; '?' at the end says that it had one")
+    current: bool = Field(False, description="Marked as the place where the visitor is")
+    inline: bool = Field(False, description="A link inside a sentence")
+    group: str = Field("", description="The nearest form, dialog, card, row or section")
+    line_chars: float | None = Field(None, description="Average characters per line, for text of three lines or more")
+
+
+class UxMessage(BaseModel):
+    text: str
+    ref: str | None = Field(None, description="The field it stands beside")
+    in_view: bool = True
+
+
+class UxInteraction(BaseModel):
+    """What the screen did when the audit used it. Nothing valid is submitted, and no request leaves on `destructive`."""
+
+    kind: Literal["empty_submit", "click", "destructive"]
+    ref: str
+    outcome: Literal["native", "messages", "silent", "accepted", "reacted", "confirmed", "unconfirmed", "unknown"] = Field(
+        description="native: the browser's own validation message. accepted: the form took it. unconfirmed: a destructive "
+                    "control tried to send its request at once")
+    messages: list[UxMessage] = []
+    invalid_refs: list[str] = []
+    focus_ref: str | None = None
+    status: int | None = Field(None, description="Of the request that refused the form")
+    screenshot_evidence_id: str | None = None
 
 
 class UxCapture(BaseModel):
@@ -248,6 +281,11 @@ class UxCapture(BaseModel):
     elements: list[UxElement] = []
     text_excerpt: str = ""
     empty_state: bool = Field(False, description="A list, table or feed is present and has no entries")
+    empty_text: str = Field("", description="What the screen says about having no entries")
+    opaque: bool = Field(False, description="A large part is a frame, a canvas or a closed component that could not be read")
+    truncated: bool = Field(False, description="There were more elements than a capture may hold")
+    interactions: list[UxInteraction] = []
+    not_checked: list[str] = Field([], description="Interactions that were left out, and why")
     scroll_height: float = 0
     screenshot_evidence_id: str | None = None
 

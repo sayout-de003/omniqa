@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Manage products{% endblock %}
+{% block main %}
+<h1>Manage products</h1>
+<p><a class="button" href="/manage/products/new">New product</a></p>
+<div class="scroll" tabindex="0" role="region" aria-label="All products">
+<table>
+  <thead><tr><th>SKU</th><th>Name</th><th class="number">Price</th><th class="number">Stock</th><th>Actions</th></tr></thead>
+  <tbody>
+  {% for p in rows %}<tr><td>{{ p.sku }}</td><td>{{ p.name }}</td><td class="number">{{ p.price_cents | money }}</td><td class="number">{{ p.stock }}</td>
+    <td>{% if p.active %}<div class="row"><a href="/manage/products/{{ p.id }}/edit" aria-label="Edit {{ p.name }}">Edit</a>
+      <form method="post" action="/manage/products/{{ p.id }}/discontinue" data-confirm="Discontinue {{ p.name }}? Customers can no longer order it."><button class="plain" aria-label="Discontinue {{ p.name }}">Discontinue</button></form></div>
+      {% else %}Discontinued{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

@@ -1,9 +1,10 @@
-"""PRD section 18 benchmark: the real API, control worker and web worker test the sample app, then the result is scored.
+"""PRD section 18 benchmark: the real API, control worker and web worker test one application, then the result is scored.
 
-    python tests/acceptance/benchmark.py --mode black_box|white_box --out benchmark-results
+    python tests/acceptance/benchmark.py --application NAME --mode black_box|white_box|twin --out benchmark-results
 
-OmniQA receives the URL and three test accounts, plus the source repository in white_box mode. The manifest is opened
-only after the last run has finished, and the connected repository is a copy that holds the sample app alone.
+OmniQA receives the URL and the test accounts, plus the source repository in white_box and twin mode. The manifest is
+opened only after the last run has finished, and the connected repository is a copy that holds the application alone.
+Twin mode runs the corrected variant once: whatever is claimed there is a false alarm. See docs/architecture/BENCHMARK.md.
 
 The project is set up through the data model, because connecting an application has its own integration tests. From the
 start of the run on, everything goes through the product.
@@ -16,7 +17,6 @@ import argparse
 import json
 import os
 import secrets
-import shutil
 import signal
 import subprocess
 import sys
@@ -27,16 +27,15 @@ from pathlib import Path
 
 import httpx
 import psycopg
+import scoring
 import yaml
+from applications import APPLICATIONS, HERE, ROOT, Application, commit, prepare
 
-ROOT = Path(__file__).resolve().parents[2]
-HERE = Path(__file__).resolve().parent
 APP_PORT, API_PORT = 8600, 8400
 APP_URL, API_URL = f"http://127.0.0.1:{APP_PORT}", f"http://127.0.0.1:{API_PORT}"
-ROLES = ("staff", "manager", "admin")
 TERMINAL = {"completed", "partial", "failed", "cancelled"}
 WORKER_OPERATIONS = ["browser.discover", "browser.execute_scenario", "browser.audit", "api.execute_scenario",
-                     "repository.analyze", "connection.check"]
+                     "repository.analyze", "connection.check", "logic.stateful"]
 
 
 class BenchmarkError(Exception):
@@ -115,19 +114,8 @@ def prepare_database(work: Path) -> None:
     subprocess.run([sys.executable, "-m", "alembic", "-c", "backend/alembic.ini", "upgrade", "head"], cwd=ROOT, check=True)
 
 
-def copy_sample_app(work: Path) -> Path:
-    """A repository of its own, with a neutral name and history. Nothing in it points at the benchmark."""
-    target = work / "stockroom"
-    shutil.copytree(ROOT / "samples/buggyshop", target,
-                    ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "*.db"))
-    git = ["git", "-c", "user.name=Stockroom", "-c", "user.email=dev@stockroom.test"]
-    for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "Stockroom 2.4.0"]):
-        subprocess.run([*git, *args], cwd=target, check=True)
-    return target
-
-
 # ---------------------------------------------------------------- what a customer would connect
-def create_project(source: Path | None) -> dict[str, str]:
+def create_project(app: Application, source: Path | None) -> dict[str, str]:
     from omniqa.core.crypto import encrypt, new_token
     from omniqa.core.ids import new_id
     from omniqa.core.permissions import DEFAULT_ROLES
@@ -148,7 +136,7 @@ def create_project(source: Path | None) -> dict[str, str]:
                               local_paths=[str(source)] if source else [])
         db.add_all([role, workspace, agent, m.Subscription(**owned, plan="enterprise")])
         db.flush()
-        project = m.Project(**owned, workspace_id=workspace.id, name="Stockroom",
+        project = m.Project(**owned, workspace_id=workspace.id, name=app.title,
                             budgets={"timeout_seconds": 600, "max_actions": 250, "max_states": 80})
         db.add_all([m.Membership(**owned, user_id=user.id, role_id=role.id), project,
                     m.ApiKey(**owned, name="benchmark", token_hash=api_hash, token_hint=api_key[-4:],
@@ -160,10 +148,10 @@ def create_project(source: Path | None) -> dict[str, str]:
                             state="ready")
         db.add(env)
         db.flush()
-        for r in ROLES:
+        for r, (username, password) in app.accounts.items():
             account = m.TestAccount(id=new_id("acct"), **owned, environment_id=env.id, role=r, secret="")
             account.secret = encrypt(org.id, f"account:{account.id}", json.dumps(
-                {"username": f"{r}@stockroom.test", "password": f"Stockroom-{r}-1"}))
+                {"username": username, "password": password}))
             db.add(account)
         repository_id = None
         if source:
@@ -213,7 +201,25 @@ def reset_sample_app(token: str) -> None:
 
 
 # ---------------------------------------------------------------- measurement
-def collect(ids: dict[str, str], first_run: str, repeat_run: str) -> dict:
+def collect_coverage(ids: dict[str, str], run_id: str) -> dict:
+    """Read right after the first run, because a later run replaces the last result of a rule."""
+    from omniqa.core.tenancy import tenant_session
+    from omniqa.db import models as m
+    from sqlalchemy import select
+
+    with tenant_session(ids["org"]) as db:
+        rules = [{"key": r.key, "statement": r.statement, "definition": r.definition, "provenance": r.provenance,
+                  "last_result": r.last_result if r.last_checked_run_id == run_id else "not_tested"}
+                 for r in db.scalars(select(m.BusinessRule).where(m.BusinessRule.status != "rejected").order_by(m.BusinessRule.id))]
+        results = db.scalars(select(m.ScenarioExecution.result).where(
+            m.ScenarioExecution.run_id == run_id, m.ScenarioExecution.status.in_(("passed", "failed")))).all()
+        stateful = db.scalars(select(m.TestJob.result).where(
+            m.TestJob.run_id == run_id, m.TestJob.operation == "logic.stateful")).all()
+    return {"rules": rules, "executions": [scoring.execution_lines(x) for x in results],
+            "transitions_seen": [t for x in stateful for t in ((x or {}).get("output") or {}).get("transitions_seen", [])]}
+
+
+def collect(ids: dict[str, str], first_run: str, repeat_run: str | None) -> dict:
     from omniqa.core.tenancy import tenant_session
     from omniqa.db import models as m
     from sqlalchemy import func, select
@@ -223,7 +229,7 @@ def collect(ids: dict[str, str], first_run: str, repeat_run: str) -> dict:
             m.ScenarioExecution.run_id == run_id, m.ScenarioExecution.purpose == "test")).all())
 
     names = ("id", "title", "classification", "severity", "key", "description", "expected", "actual", "page_url",
-             "reproduction", "source_refs", "reproduced_count", "attempted_count")
+             "reproduction", "source_refs", "reproduced_count", "attempted_count", "dimension")
     with tenant_session(ids["org"]) as db:
         findings = [{n: getattr(f, n) for n in names} for f in db.scalars(select(m.Finding).order_by(m.Finding.id))]
         features = [{"id": f.id, "name": f.name, "key": f.key, "description": f.description, "status": f.status}
@@ -235,7 +241,7 @@ def collect(ids: dict[str, str], first_run: str, repeat_run: str) -> dict:
         usage = dict(db.execute(select(m.UsageEvent.meter, func.sum(m.UsageEvent.quantity)).where(
             m.UsageEvent.run_id == first_run).group_by(m.UsageEvent.meter)).all())
         return {"findings": findings, "features": features, "exercised_feature_ids": sorted(exercised),
-                "first": statuses(db, first_run), "repeat": statuses(db, repeat_run), "usage": usage}
+                "first": statuses(db, first_run), "repeat": statuses(db, repeat_run) if repeat_run else {}, "usage": usage}
 
 
 def check_public_api(ids: dict[str, str], findings: list[dict]) -> None:
@@ -257,26 +263,31 @@ def check_public_api(ids: dict[str, str], findings: list[dict]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--mode", choices=["black_box", "white_box"], required=True)
+    parser.add_argument("--application", choices=sorted(APPLICATIONS), default="buggyshop")
+    parser.add_argument("--mode", choices=scoring.MODES, required=True)
     parser.add_argument("--out", type=Path, default=ROOT / "benchmark-results")
     parser.add_argument("--minutes", type=float, default=30, help="time limit of one run")
     parser.add_argument("--allow-local", action="store_true")
     args = parser.parse_args()
     if os.environ.get("CI") != "true" and not args.allow_local:
         parser.error("this starts a full stack and a browser. Run it in GitHub Actions, or pass --allow-local.")
+    app, twin, with_source = APPLICATIONS[args.application], args.mode == "twin", args.mode != "black_box"
+    if twin and "twin" not in app.variants:
+        parser.error(f"{app.key} has no corrected twin")
 
-    out = (args.out / args.mode).resolve()
+    out = (args.out / f"{app.key}-{args.mode}").resolve()
     out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="stockroom-") as tmp:
+    with tempfile.TemporaryDirectory(prefix=f"{app.package}-") as tmp:
         work = Path(tmp).resolve()
         prepare_database(work)
-        app = copy_sample_app(work)
-        ids = create_project(app if args.mode == "white_box" else None)
+        copy = prepare(app, work / app.package, "twin" if twin else "exam")
+        commit(app, copy)
+        ids = create_project(app, copy if with_source else None)
         reset_token = secrets.token_urlsafe(24)
         inherited = {k: v for k, v in os.environ.items() if not k.startswith("OMNIQA_")}
         with stack(out) as s:
-            s.start("sample-app", [sys.executable, "-m", "uvicorn", "stockroom.main:app", "--port", str(APP_PORT)], cwd=app,
-                    env=inherited | {"STOCKROOM_DB": str(work / "stockroom.db"), "STOCKROOM_TEST_TOKEN": reset_token})
+            s.start("sample-app", app.command(APP_PORT), cwd=copy,
+                    env=inherited | app.environment(work / f"{app.package}.db", reset_token))
             s.start("api", [sys.executable, "-m", "uvicorn", "omniqa.core.app:create_app", "--factory",
                             "--port", str(API_PORT)])
             s.start("control-worker", [sys.executable, "-m", "omniqa.workflows.worker"])
@@ -284,29 +295,37 @@ def main() -> int:
             s.start("web-worker", [sys.executable, "-m", "omniqa_worker"], env=inherited | {
                 "OMNIQA_WORKER_API_URL": API_URL, "OMNIQA_WORKER_TOKEN": ids["agent_token"],
                 "OMNIQA_WORKER_NAME": "benchmark", "OMNIQA_WORKER_OPERATIONS": json.dumps(WORKER_OPERATIONS),
-                "OMNIQA_WORKER_LOCAL_PATHS": json.dumps([str(app)] if args.mode == "white_box" else []),
+                "OMNIQA_WORKER_LOCAL_PATHS": json.dumps([str(copy)] if with_source else []),
                 "OMNIQA_WORKER_CHROMIUM_SANDBOX": os.environ.get("OMNIQA_WORKER_CHROMIUM_SANDBOX", "true")})
             s.wait_for(f"{APP_URL}/login")
             s.wait_for(f"{API_URL}/readyz")
 
-            first = execute_run(s, ids, "full", args.minutes)
-            reset_sample_app(reset_token)
-            repeat = execute_run(s, ids, "regression", args.minutes)
-            data = collect(ids, first["id"], repeat["id"])
+            runs = [execute_run(s, ids, "full", args.minutes)]
+            coverage = collect_coverage(ids, runs[0]["id"])
+            if not twin:
+                reset_sample_app(reset_token)
+                runs.append(execute_run(s, ids, "regression", args.minutes))
+            data = collect(ids, runs[0]["id"], None if twin else runs[1]["id"]) | {"coverage": coverage}
             check_public_api(ids, data["findings"])
 
-    from scoring import Claim, check_gate, score, to_markdown
-
-    manifest = yaml.safe_load((HERE / "buggyshop_manifest.yaml").read_text())
-    gate = yaml.safe_load((HERE / "gate.yaml").read_text())[args.mode]
-    result = score(manifest, app_root=ROOT / "samples/buggyshop", claims=[Claim(**f) for f in data["findings"]],
-                   features=data["features"], exercised_feature_ids=set(data["exercised_feature_ids"]),
-                   first=data["first"], repeat=data["repeat"], usage=data["usage"] | {"run_seconds": first["seconds"]})
-    failures = check_gate(result, gate)
     (out / "raw.json").write_text(json.dumps(data, indent=2, default=str))
+    manifest = yaml.safe_load(app.manifest.read_text())
+    gates = yaml.safe_load((HERE / ("gate.yaml" if app.key == "buggyshop" else "gate_applications.yaml")).read_text())
+    claims = [scoring.Claim(**f) for f in data["findings"]]
+    usage = {k: float(v) for k, v in data["usage"].items()} | {"run_seconds": runs[0]["seconds"]}
+    if twin:
+        result = scoring.score_twin(manifest, claims, usage)
+    else:
+        result = scoring.score(manifest, app_root=app.source, claims=claims, features=data["features"],
+                               exercised_feature_ids=set(data["exercised_feature_ids"]), first=data["first"],
+                               repeat=data["repeat"], usage=usage)
+        if "rules" in manifest:
+            result["coverage"] = scoring.score_coverage(manifest, **coverage, detected=set(result["defects"]["matches"]))
+    failures = scoring.check_gate(result, gates[args.mode])
     (out / "result.json").write_text(json.dumps(
-        {"mode": args.mode, "runs": [first, repeat], "gate_failures": failures, **result}, indent=2, default=str))
-    report = to_markdown(args.mode, result, failures)
+        {"application": app.key, "mode": args.mode, "runs": runs, "gate_failures": failures, **result}, indent=2, default=str))
+    report = (scoring.twin_to_markdown(app.key, result, failures) if twin
+              else scoring.to_markdown(args.mode if app.key == "buggyshop" else f"{app.key}, {args.mode}", result, failures))
     (out / "result.md").write_text(report)
     print(report)
     return 1 if failures else 0

@@ -10,9 +10,12 @@ from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_
 
 RETRY = RetryPolicy(initial_interval=timedelta(seconds=1), maximum_interval=timedelta(seconds=30), maximum_attempts=6,
                     non_retryable_error_types=["LimitExceeded", "Invalid", "NotFound", "Conflict", "Forbidden"])
+EXTRA_RETRY = RetryPolicy(initial_interval=timedelta(seconds=1), maximum_interval=timedelta(seconds=30), maximum_attempts=3,
+                          non_retryable_error_types=RETRY.non_retryable_error_types)
 POLL = timedelta(seconds=10)
 PAUSE_POLL = timedelta(minutes=5)
 MAX_PAUSE = timedelta(hours=24)
+MAX_ROUNDS = 50  # a guard. The mission's own limits, which are lower, decide in next_round
 
 
 class RunCancelled(Exception):
@@ -51,9 +54,19 @@ class QARunWorkflow:
     def phase(self) -> str:
         return self._phase
 
-    async def _do(self, name: str, *args: Any, limit: timedelta = timedelta(minutes=5)) -> Any:
+    async def _do(self, name: str, *args: Any, limit: timedelta = timedelta(minutes=5), retry: RetryPolicy = RETRY) -> Any:
         return await workflow.execute_activity(name, args=[self.org_id, self.run_id, *args],
-                                               start_to_close_timeout=limit, retry_policy=RETRY)
+                                               start_to_close_timeout=limit, retry_policy=retry)
+
+    async def _extra(self, what: str, name: str, *args: Any, limit: timedelta = timedelta(minutes=10), default: Any = None) -> Any:
+        """A step on top of the ordinary pipeline. When it fails the run is partial, and everything else goes on."""
+        try:
+            return await self._do(name, *args, limit=limit, retry=EXTRA_RETRY)
+        except ActivityError as e:
+            if is_cancelled_exception(e):
+                raise
+            self.problems.append(f"{what} failed: {_reason(e)}")
+            return default
 
     async def _gate(self) -> None:
         """Every step boundary passes through here."""
@@ -118,9 +131,10 @@ class QARunWorkflow:
             self.problems.append(f"{label} failed: {_reason(e)}")
             return False
 
-    async def _execute(self, versions: list[str], purpose: str, parallel: int, extra_jobs: list[str] = ()) -> None:
-        """Keep at most `parallel` scenario jobs open at a time."""
+    async def _execute(self, versions: list[str], purpose: str, parallel: int, extra_jobs: list[str] = ()) -> dict[str, str]:
+        """Keep at most `parallel` scenario jobs open at a time. Returns how the extra jobs ended."""
         queue, open_jobs, extras = list(versions), set(), set(extra_jobs)
+        others: dict[str, str] = {}
         while queue or open_jobs or extras:
             await self._gate()
             room = parallel - len(open_jobs)
@@ -138,7 +152,9 @@ class QARunWorkflow:
             if open_jobs or extras:
                 ended = await self._poll(open_jobs | extras)
                 open_jobs -= ended.keys()
+                others |= {i: status for i, status in ended.items() if i in extras}
                 extras -= ended.keys()
+        return others
 
     async def _other_browsers(self, stage: str, parallel: int) -> None:
         todo = await self._do("compatibility_scenarios", stage)
@@ -151,13 +167,54 @@ class QARunWorkflow:
             await self._wait(job_ids)
             self.problems += await self._do("ingest_audits", job_ids)
 
+    async def _found_sequences(self, job_id: str, status: str, known: list[str], parallel: int) -> None:
+        """Sequences of API calls that broke a rule become ordinary scenarios: run here, repeated later if they fail."""
+        if status != "completed":
+            why = await self._extra("Reading why the stateful API tests ended", "job_error", job_id, default="")
+            self.problems.append(f"The stateful API tests did not finish: {why or status}")
+            return
+        found = await self._extra("Reading the stateful API tests", "ingest_stateful", job_id, default=[])
+        await self._execute([v for v in found if v not in known], "test", parallel)
+
+    async def _mission(self, plan: dict[str, Any]) -> None:
+        if plan["repository"]:
+            await self._bundle_phase("analyzing", "Repository analysis")
+        if await self._do("mission_needs_discovery"):
+            await self._bundle_phase("discovering", "Discovery")
+        await self._enter("planning")
+        await self._extra("Updating the application model", "refresh_model")
+        last = 0
+        for number in range(1, MAX_ROUNDS + 1):
+            await self._gate()
+            versions = await self._extra(f"Choosing ideas for round {number}", "next_round", number,
+                                         limit=timedelta(minutes=15), default=[])
+            if not versions:
+                break
+            if last == 0:
+                await self._enter("running")
+            last = number
+            await self._execute(versions, "test", plan["parallel"])
+            await self._extra(f"Reading the results of round {number}", "finish_round", number)
+
+        await self._enter("investigating")
+        await self._execute(await self._do("reproduction_targets"), "reproduce", plan["parallel"])
+        await self._gate()
+        await self._do("investigate", limit=timedelta(minutes=20))
+        await self._extra("Settling the ideas of the mission", "finish_rounds", last)
+        await self._extra("Recording the results of business rules", "record_rules")
+
     async def _pipeline(self, plan: dict[str, Any]) -> None:
         kind = plan["kind"]
+        if kind == "mission":
+            await self._mission(plan)
+            return
         if kind == "checks":
             await self._enter("running")
             await self._checks(await self._do("enqueue_audits"))
             await self._checks(await self._do("enqueue_load_test"))
             return
+        # Asked once, before any step that depends on it: a run that began before the deployment keeps its old course.
+        quality = workflow.patched("quality-intelligence")
         if plan["repository"]:
             await self._bundle_phase("analyzing", "Repository analysis")
         if kind in ("full", "discovery"):
@@ -165,14 +222,21 @@ class QARunWorkflow:
 
         await self._enter("planning")
         versions = await self._do("plan", kind in ("full", "discovery"), limit=timedelta(minutes=15))
+        if quality and kind in ("full", "discovery"):
+            await self._extra("Updating the application model", "refresh_model")
         if kind == "discovery":
             return
 
         await self._enter("running")
         audits = await self._do("enqueue_audits") if kind in ("full", "regression") else []
-        await self._execute(versions, "test", plan["parallel"], audits)
+        stateful = await self._extra("Planning the stateful API tests", "plan_stateful") if quality and kind == "full" else None
+        others = await self._execute(versions, "test", plan["parallel"], [*audits, *([stateful] if stateful else [])])
         if audits:
             self.problems += await self._do("ingest_audits", audits)
+        if quality and kind == "full":
+            await self._extra("The review of the screens", "review_ux", limit=timedelta(minutes=15))
+        if stateful:
+            await self._found_sequences(stateful, others[stateful], versions, plan["parallel"])
         if plan.get("compatibility"):
             await self._other_browsers("first", plan["parallel"])
 
@@ -185,6 +249,8 @@ class QARunWorkflow:
             await self._checks(await self._do("enqueue_load_test"))
         await self._gate()
         await self._do("investigate", limit=timedelta(minutes=20))
+        if quality:
+            await self._extra("Recording the results of business rules", "record_rules")
 
     @workflow.run
     async def run(self, org_id: str, run_id: str) -> str:

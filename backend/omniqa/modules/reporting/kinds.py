@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from ...db import models as m
 from ..ci.service import CONFIRMED
+from ..defect_intelligence.counting import counted
 from .service import OPEN, SEVERITIES
 
 MAX_ROWS = 500
@@ -166,7 +167,7 @@ def _finding_tables(db: Session, scope: Scope, title: str, *where: Any) -> list[
     found = list(db.scalars(q.order_by(_BY_SEVERITY, F.id).limit(MAX_ROWS)))
     counts = Section("finding_counts", f"{title}: totals")
     grouped = {k: n for k, n in db.execute(scope.findings(F.severity, func.count()).where(
-        *where, F.status.in_(OPEN)).group_by(F.severity))}
+        *where, F.status.in_(OPEN), counted()).group_by(F.severity))}
     counts.figure("reported", "Reported", total)
     counts.figure("open", "Open now", sum(grouped.values()))
     for severity in SEVERITIES:
@@ -261,10 +262,10 @@ def execution(db: Session, scope: Scope) -> list[Section]:
 
 
 def defects(db: Session, scope: Scope) -> list[Section]:
-    not_defects = ("flaky_test", "infrastructure_failure", "environment_failure")
+    not_defects = ("flaky_test", "infrastructure_failure", "environment_failure", "improvement", "expected_behavior")
     kinds = Section("types", "Defects by type").table({"classification": "Type", "open": "Open", "all": "Reported"}, [
         {"classification": _words(c), "open": n_open, "all": n} for c, n, n_open in db.execute(
-            scope.findings(F.classification, func.count(), func.count().filter(F.status.in_(OPEN))).where(
+            scope.findings(F.classification, func.count(), func.count().filter(F.status.in_(OPEN), counted())).where(
                 F.classification.not_in(not_defects)).group_by(F.classification).order_by(F.classification))])
     return [*_finding_tables(db, scope, "Defects", F.classification.not_in(not_defects)), kinds]
 
@@ -387,7 +388,7 @@ def release(db: Session, scope: Scope) -> list[Section]:
 
     P = m.RepairProposal
     blocking = select(F).where(F.organization_id == scope.project.organization_id, F.project_id == scope.project.id,
-                               F.status.in_(OPEN), F.severity.in_(["critical", "high"]))
+                               F.status.in_(OPEN), F.severity.in_(["critical", "high"]), counted())
     risks = Section("risks", "Open critical and high findings", note="All of the project's, also from before this period.")
     known = list(db.scalars(blocking.order_by(_BY_SEVERITY, F.id).limit(MAX_ROWS)))
     risks.table({"id": "ID", "title": "Finding", "classification": "Type", "severity": "Severity", "confidence": "Confidence",
@@ -517,7 +518,7 @@ def quality_report(db: Session, org: m.Organization, start: datetime, end: datet
         results[project_id][key] += n
     risks: dict[str, dict[str, int]] = {}
     for project_id, severity, n in db.execute(select(F.project_id, F.severity, func.count()).where(
-            F.organization_id == org.id, F.project_id.in_(ids), F.status.in_(OPEN), F.classification.in_(CONFIRMED)).group_by(
+            F.organization_id == org.id, F.project_id.in_(ids), F.status.in_(OPEN), F.classification.in_(CONFIRMED), counted()).group_by(
             F.project_id, F.severity)):
         risks.setdefault(project_id, {})[severity] = n
 

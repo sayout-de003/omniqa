@@ -236,6 +236,11 @@ StepAction = Annotated[
 ]
 
 
+def http_requests(action: BaseModel) -> list[HttpRequest]:
+    """The requests that a step sends itself, also those inside `together`."""
+    return [action] if isinstance(action, HttpRequest) else list(action.requests) if isinstance(action, Together) else []
+
+
 class Assertion(Strict):
     """A deterministic check. `kind` fixes the meaning of the other fields.
 
@@ -296,6 +301,8 @@ class Step(Strict):
     do: StepAction
     assertions: list[Assertion] = []
     optional: bool = Field(False, description="A failed action does not block the scenario")
+    setup: bool = Field(False, description="Prepares or proves the situation that the scenario needs. When a check of this step "
+                        "fails, nothing was tested: the scenario is blocked, not failed. Only a `universal` check still fails it")
 
 
 class ScenarioSpec(Strict):

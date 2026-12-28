@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} - Planboard</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <a class="brand" href="/">Planboard</a>
+    <nav aria-label="Main">
+      {% if user %}
+      <a href="/dashboard">Dashboard</a>
+      <a href="/projects">Projects</a>
+      <a href="/members">Members</a>
+      <a href="/search">Search</a>
+      {% if user.role == "owner" %}<a href="/subscription">Subscription</a>{% endif %}
+      {% endif %}
+      <a href="/help">Help</a>
+    </nav>
+    {% if user %}<form method="post" action="/logout"><button class="plain">Sign out</button></form>
+    {% else %}<a href="/login">Sign in</a>{% endif %}
+  </header>
+  <main id="main">
+    {% if user and user.workspace_status == "cancelled" %}<p class="notice">The subscription is cancelled, so {{ user.workspace }} is read-only. An owner can reactivate it.</p>{% endif %}
+    {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+    {% block main %}{% endblock %}
+  </main>
+  <footer><p class="muted">Planboard keeps teams on track</p></footer>
+</body>
+</html>

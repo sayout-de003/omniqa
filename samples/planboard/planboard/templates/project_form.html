@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% import "macros.html" as f %}
+{% set heading = "Edit " ~ p.name if p else "New project" %}
+{% block title %}{{ heading }}{% endblock %}
+{% block main %}
+<h1>{{ heading }}</h1>
+{{ f.error(errors, "form") }}
+<form method="post" class="card">
+  <label for="name">Name</label>
+  <input id="name" name="name" maxlength="100" value="{{ form.name }}" required {{ f.invalid(errors, "name") }}>
+  {{ f.error(errors, "name") }}
+  <label for="description">Description (optional)</label>
+  <textarea id="description" name="description" maxlength="2000" rows="4">{{ form.description }}</textarea>
+  <button>Save project</button>
+</form>
+<p><a href="{{ '/projects/' ~ p.id if p else '/projects' }}">Back without saving</a></p>
+{% endblock %}

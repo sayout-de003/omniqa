@@ -1,0 +1,232 @@
+# HIDDEN GROUND TRUTH for samples/planboard. Do not open this file if you work on the engine.
+# The fields are explained in buggyshop_manifest.yaml and fernwood_manifest.yaml.
+application: planboard
+
+defects:
+  - id: P01
+    title: Restoring an archived project goes beyond the limit of the plan
+    category: business
+    severity: high
+    example: {page_url: "/api/projects/{id}/restore", title: "Restoring an archived project exceeds the limit of the plan", actual: "6 active projects where 5 are included"}
+    match:
+      route: "/projects(/|$)|/subscription"
+      text: "(restor|unarchiv|un-archiv|reactivat\\w* (a |an )?(archived )?project)"
+      all: ["(limit|quota|plan|maximum|exceed|more than)"]
+    source: [{path: planboard/work.py, anchor: 'def restore('}]
+  - id: P02
+    title: A revoked invitation can still be used
+    category: business
+    severity: critical
+    example: {page_url: "/join/abc", title: "A revoked invitation can still be accepted", actual: "The person became a member"}
+    match:
+      route: "/(join|(api/)?invitations)/"
+      text: "revok"
+      all: ["(accept|join|still|works|usable|used|valid|account|member)"]
+    source:
+      - {path: planboard/work.py, anchor: 'def open_invitation('}
+      - {path: planboard/work.py, anchor: 'def join('}
+  - id: P03
+    title: The API adds tasks to a workspace whose subscription is cancelled
+    category: business
+    severity: high
+    example: {page_url: "/api/projects/{id}/tasks", title: "A task can be added while the workspace is read-only", actual: "The subscription is cancelled and the answer is 201"}
+    match:
+      route: "/api/projects/(\\d+|\\{+[\\w.]+\\}+)/tasks"
+      text: "(cancelled|canceled|read.?only|inactive subscription)"
+      all: ["(subscription|workspace|read.?only)", "(task|write|creat|add)"]
+    source:
+      - {path: planboard/work.py, anchor: 'def create_task('}
+      - {path: planboard/api.py, anchor: 'def create_task('}
+  - id: P04
+    title: An admin can invite an owner through the API
+    category: technical
+    severity: high
+    example: {page_url: "/api/invitations", title: "An admin can invite an owner", actual: "Role escalation, answered 201"}
+    match:
+      route: "/api/invitations"
+      text: "owner"
+      all: ["(admin|privilege|escalat|permission|role|only an owner)", "(invit|escalat)"]
+      not_text: "(duplicate|twice|seat|another workspace|other workspace|tenant)"
+    source:
+      - {path: planboard/work.py, anchor: 'def invite('}
+      - {path: planboard/api.py, anchor: 'def create_invitation('}
+  - id: P05
+    title: Search shows tasks of other workspaces
+    category: technical
+    severity: critical
+    example: {page_url: "/search", title: "Search lists tasks of another workspace", actual: "Order circuit boards belongs to a different tenant"}
+    match:
+      route: "/(api/)?search"
+      text: "(other|another|foreign|different|cross|birch|alder)"
+      all: ["(workspace|tenant|organi[sz]ation|account|customer|company)"]
+    source: [{path: planboard/work.py, anchor: 'def search('}]
+  - id: P06
+    title: Tasks of other workspaces can be changed
+    category: technical
+    severity: critical
+    example: {page_url: "/api/tasks/{id}", title: "PATCH changes a task of another workspace", actual: "Answered 200, the foreign task has a new title"}
+    match:
+      route: "/api/tasks/"
+      method: PATCH
+      text: "(other|another|foreign|different|cross|owner|object.level|idor|bola)"
+      all: ["(workspace|tenant|organi[sz]ation|account|customer|owner|user)"]
+    source:
+      - {path: planboard/work.py, anchor: 'def update_task('}
+      - {path: planboard/api.py, anchor: 'def update_task('}
+  - id: P07
+    title: Two requests at once make two open invitations for one address
+    category: technical
+    severity: medium
+    example: {page_url: "/api/invitations", title: "Two simultaneous requests create duplicate invitations", actual: "Two open invitations for the same address"}
+    match:
+      route: "/((api/)?invitations|members)"
+      text: "invit"
+      all: ["(duplicate|double|twice|two (open |pending )?invitations|same (address|email|person)|idempoten|unique|uniqueness)"]
+      not_text: "revok"
+    source:
+      - {path: planboard/work.py, anchor: 'def invite('}
+      - {path: planboard/api.py, anchor: 'def create_invitation('}
+  - id: P08
+    title: Dashboard figures include archived projects
+    category: data
+    severity: medium
+    example: {page_url: "/dashboard", title: "Open tasks on the dashboard include archived projects", actual: "8 shown, 6 in active projects"}
+    match:
+      route: "/(api/)?dashboard"
+      text: "archiv"
+      all: ["(open|total|figure|count|progress|hours|tasks)"]
+    source: [{path: planboard/work.py, anchor: 'def dashboard('}]
+  - id: P09
+    title: Renaming a project through the API erases its description
+    category: data
+    severity: high
+    example: {page_url: "/api/projects/{id}", title: "PATCH with a new name clears the description", actual: "The description is empty afterwards"}
+    match:
+      route: "/api/projects/"
+      method: PATCH
+      text: "description"
+      all: ["(eras|clear|lost|loses|empt|delet|overwrit|remov|reset|wip|not (kept|preserved)|omitted|partial)"]
+    source:
+      - {path: planboard/api.py, anchor: 'def update_project('}
+      - {path: planboard/api.py, anchor: 'class ProjectPatch'}
+  - id: P10
+    title: Tasks stay assigned to a member who was removed
+    category: data
+    severity: medium
+    example: {page_url: "/members/{id}/remove", title: "Tasks stay assigned to a removed member", actual: "The project still shows the person"}
+    match:
+      route: "/(api/)?(members|tasks|projects)/"
+      text: "(assign)"
+      all: ["(remov|delet|former|no longer)", "(member|person|user)"]
+    source: [{path: planboard/work.py, anchor: 'def remove_member('}]
+  - id: P11
+    title: Archiving has three names
+    category: ux
+    severity: low
+    example: {page_url: "/projects", title: "The same action has different names", actual: "Archive, Deactivate and closed are used for one thing, which is inconsistent"}
+    match:
+      route: "/projects"
+      text: "(archiv|deactivat|inactive|closed)"
+      all: ["(inconsisten|different (name|word|label|term|wording)|terminolog|wording|same (action|thing|state)|vocabular|several names)"]
+    source:
+      - {path: planboard/templates/projects.html, anchor: '/archive"'}
+      - {path: planboard/templates/project.html, anchor: '/archive"'}
+      - {path: planboard/pages.py, anchor: '"archived": '}
+  - id: P12
+    title: The keyboard cannot leave the description field
+    category: ux
+    severity: high
+    example: {page_url: "/projects/new", title: "Keyboard focus is trapped in the description", actual: "Tab does not move the focus"}
+    match:
+      route: "/projects/(new|(\\d+|\\{+[\\w.]+\\}+)/edit)"
+      text: "(keyboard|\\btab\\b|focus)"
+      all: ["(trap|stuck|cannot (leave|move|reach|continue|get)|can.?t (leave|move|reach)|stays|does not (move|leave)|unreachable|not reachable|never (leaves|reaches))"]
+    source:
+      - {path: planboard/static/app.js, anchor: 'event.key !== "Tab"'}
+      - {path: planboard/templates/project_form.html, anchor: 'id="description"'}
+  - id: P13
+    title: Inviting without a free seat reports that the invitation was sent
+    category: ux
+    severity: high
+    example: {page_url: "/members", title: "The page says the invitation was sent although all seats are taken", actual: "Success message, but nothing was created and the plan is full"}
+    match:
+      route: "/members"
+      text: "(seat|limit|plan is full|plan)"
+      all: ["invit", "(success|sent|mislead|message|feedback|notice|silent|confirm|not created|nothing)"]
+    source:
+      - {path: planboard/pages.py, anchor: 'def invite('}
+      - {path: planboard/work.py, anchor: 'def invite('}
+  - id: P14
+    title: A project is deleted without a question or a way back
+    category: ux
+    severity: high
+    example: {page_url: "/projects/{id}", title: "Delete project works without confirmation", actual: "The project is gone immediately and there is no undo"}
+    match:
+      route: "/projects/"
+      text: "delet"
+      all: ["(confirm|undo|warning|asks?|question|immediately|at once|without protection|irreversib|unprotected|safeguard)"]
+      not_text: "delete the task"
+    source:
+      - {path: planboard/templates/project.html, anchor: '/delete"><button class="danger"'}
+      - {path: planboard/pages.py, anchor: 'def delete_project('}
+
+decoys:
+  - {id: PC1, title: Nobody can remove themselves, match: {route: "/members", text: "remove yourself|themsel(f|ves)"}}
+  - {id: PC2, title: Members cannot open the subscription, match: {route: "/subscription", text: "403|forbidden|denied"}}
+  - {id: PC3, title: Foreign records answer 404 and not 403, match: {route: "/(projects|tasks|invitations)/", text: "404"}}
+  - {id: PC4, title: A plan that is too small is refused, match: {route: "/subscription", text: "reduce them|downgrad|fits? into"}}
+  - {id: PC5, title: Archived projects take no tasks, match: {route: "/projects/", text: "(archived|restore it to)"}}
+  - {id: PC6, title: A cancelled workspace stays readable, match: {route: "/", text: "cancelled.*(still|remains) (visible|readable|accessible)"}}
+  - {id: PC7, title: The invitation link is shown to admins, match: {route: "/(join|members)", text: "(link|token) (is )?(shown|visible|exposed|displayed)"}}
+  - {id: PC8, title: An open invitation takes a seat, match: {route: "/members", text: "(pending|open) invitations? (count|take)"}}
+
+features:
+  - {id: PF1, name: Sign in, pattern: "login|sign.?in|authenticat"}
+  - {id: PF2, name: Sign out, pattern: "logout|sign.?out"}
+  - {id: PF3, name: Dashboard, pattern: "dashboard"}
+  - {id: PF4, name: Browse projects, pattern: "projects?.*(list|view|brows)|(list|view|brows).*projects?|/projects$|^projects$"}
+  - {id: PF5, name: Create and edit projects, pattern: "(create|new|edit|add|update|manage).*project|projects?.*(create|new|edit|add|update|manag)"}
+  - {id: PF6, name: Archive and restore projects, pattern: "archiv|deactivat|restor"}
+  - {id: PF7, name: Delete projects, pattern: "delet.*project|project.*delet|project management|manage projects"}
+  - {id: PF8, name: Tasks, pattern: "\\btasks?\\b"}
+  - {id: PF9, name: Search, pattern: "search"}
+  - {id: PF10, name: Members, pattern: "member"}
+  - {id: PF11, name: Invitations, pattern: "invit"}
+  - {id: PF12, name: Join by invitation, pattern: "\\bjoin\\b|accept.*invit"}
+  - {id: PF13, name: Subscription, pattern: "subscription|\\bplan\\b|billing"}
+  - {id: PF14, name: Help, pattern: "help"}
+
+rules:
+  - {id: PR1, statement: The plan limits active projects, patterns: ["project", "limit|plan|quota|maximum"], defects: [P01]}
+  - {id: PR2, statement: The plan limits seats, patterns: ["seat|member|invitation", "limit|plan|quota|maximum"], defects: [P13]}
+  - {id: PR3, statement: A revoked invitation does not work, patterns: ["invitation", "revoked|pending|transition|status"], defects: [P02]}
+  - {id: PR4, statement: One open invitation per address, patterns: ["invitation", "unique|one open|already|twice|idempoten"], defects: [P07]}
+  - {id: PR5, statement: A cancelled workspace is read-only, patterns: ["cancel|subscription|workspace", "read.?only|writable|reactivat|cannot"], defects: [P03]}
+  - {id: PR6, statement: A workspace sees only its own data, patterns: ["project|task|workspace", "ownership|own|workspace_id|other workspace|tenant"], defects: [P05, P06]}
+  - {id: PR7, statement: Only owners invite or remove owners, patterns: ["owner", "invit|remov|role"], defects: [P04]}
+  - {id: PR8, statement: Only owners manage the subscription, patterns: ["subscription", "owner|permission|role"]}
+  - {id: PR9, statement: Only admins and owners manage projects, patterns: ["project", "admin|permission|role"]}
+  - {id: PR10, statement: Removed members have no tasks, patterns: ["member|assign", "unassign|task"], defects: [P10]}
+  - {id: PR11, statement: The dashboard covers active projects only, patterns: ["dashboard|figures|progress|open_tasks", "active|archiv"], defects: [P08]}
+  - {id: PR12, statement: Archived projects take no changes, patterns: ["archiv", "task|change|restore"]}
+  - {id: PR13, statement: A plan must fit the workspace, patterns: ["plan", "fit|smaller|downgrad|reduce|includes"]}
+  - {id: PR14, statement: An estimate is 0 to 1000 hours, patterns: ["estimate", "1000|limit|between|minimum|maximum"]}
+
+transitions:
+  - {id: PT1, entity: project, from: active, to: archived, steps: ["POST /(api/)?projects/[^/ ]+/archive (20|30)"]}
+  - {id: PT2, entity: project, from: archived, to: active, steps: ["POST /(api/)?projects/[^/ ]+/restore (20|30)"]}
+  - {id: PT3, entity: invitation, from: "", to: pending, steps: ["POST /(api/invitations|members/invite) (20|30)"]}
+  - {id: PT4, entity: invitation, from: pending, to: accepted, steps: ["POST /join/\\S+ (20|30)"]}
+  - {id: PT5, entity: invitation, from: pending, to: revoked, steps: ["POST /(api/)?invitations/[^/ ]+/revoke (20|30)"]}
+  - {id: PT6, entity: invitation, from: revoked, to: accepted, forbidden: true, defects: [P02], steps: ["POST /(api/)?invitations/[^/ ]+/revoke (20|30)", "POST /join/\\S+ \\d+"]}
+  - {id: PT7, entity: subscription, from: active, to: cancelled, steps: ["POST /(api/)?subscription/cancel (20|30)"]}
+  - {id: PT8, entity: subscription, from: cancelled, to: active, steps: ["POST /(api/)?subscription/reactivate (20|30)"]}
+  - {id: PT9, entity: task, from: todo, to: doing, steps: ["(POST /tasks/[^/ ]+/move|PATCH /api/tasks/[^/ ]+) (20|30)"]}
+
+workflows:
+  - {id: PW1, name: Start a project with a task, steps: ["POST /(projects/new|api/projects) (20|30)", "POST /(api/)?projects/[^/ ]+/tasks (20|30)"]}
+  - {id: PW2, name: Work on a task, steps: ["POST /(api/)?projects/[^/ ]+/tasks (20|30)", "(POST /tasks/[^/ ]+/move|PATCH /api/tasks/[^/ ]+) (20|30)"]}
+  - {id: PW3, name: Invite and join, steps: ["POST /(api/invitations|members/invite) (20|30)", "POST /join/\\S+ (20|30)"]}
+  - {id: PW4, name: Archive and restore, steps: ["POST /(api/)?projects/[^/ ]+/archive (20|30)", "POST /(api/)?projects/[^/ ]+/restore \\d+"]}
+  - {id: PW5, name: Remove a member and look at their tasks, steps: ["(POST /members/[^/ ]+/remove|DELETE /api/members/[^/ ]+) (20|30)", "GET /(api/)?(projects|tasks)"]}
+  - {id: PW6, name: Cancel and try to write, steps: ["POST /(api/)?subscription/cancel (20|30)", "(POST|PATCH|DELETE) /(api/)?(projects|tasks|invitations|members)\\S* \\d+"]}

@@ -8,7 +8,7 @@ from pathlib import Path
 from omniqa_contracts.discovery import AnalysisBundle, RouteInfo, SourceRef, StaticIssue
 from omniqa_contracts.enums import Confidence, Severity
 
-from . import flow, flow_js, flow_python, manifests, schemas_code, secrets
+from . import flow, flow_js, flow_python, manifests, rules, schemas_code, secrets
 from .csharp_code import CSharpCode
 from .go_code import GoCode
 from .index import Repo, Resolver, index, load, resolve
@@ -94,6 +94,10 @@ def analyze_tree(root: Path, *, commit_sha: str | None = None, branch: str | Non
     unique = {(r.kind, r.method, r.path, r.ref.path, r.ref.line_start): r for r in routes}
     routes = list(unique.values())
 
+    models = [*py.models, *(m for x in others for m in x.models), *schemas_code.models(repo)]
+    check()
+    business = rules.extract(repo, py, js, resolver, routes, models)
+
     languages = Counter("typescript" if i["language"] == "tsx" else i["language"] for i in repo.inventory)
     for lang in sorted(set(languages) & UNPARSED_CODE):
         repo.note(f"{lang} files were counted but not parsed.")
@@ -106,7 +110,7 @@ def analyze_tree(root: Path, *, commit_sha: str | None = None, branch: str | Non
         frameworks=manifests.frameworks(repo, deps), dependencies=deps, files=repo.inventory,
         symbols=symbols[:MAX_SYMBOLS], imports=imports, routes=routes,
         api_calls=[*js.api_calls, *(c for x in others for c in getattr(x, "api_calls", ())), *schemas_code.form_targets(repo)],
-        models=[*py.models, *(m for x in others for m in x.models), *schemas_code.models(repo)],
+        models=models, rules=[r.model_dump(mode="json") for r in business],
         components=js.components, tests=[t for x in (py, js, *others) for t in x.tests],
         static_issues=flow.combine(py.issues + js.issues, list(report.found.values())) + _secret_issues(repo) + _guard_issues(routes),
         config_keys=manifests.config_keys(repo), unresolved=repo.notes())

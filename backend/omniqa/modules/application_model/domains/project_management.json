@@ -1,0 +1,13 @@
+{"key": "project_management", "name": "project or task management tool",
+ "strong": ["sprint", "kanban", "backlog", "milestone", "subtask", "story point", "epic", "gantt", "task board", "due date", "assignee", "burndown"],
+ "weak": ["task", "project", "board", "issue", "ticket", "comment", "attachment", "label", "priority", "deadline", "member", "column", "status", "watcher"],
+ "risks": [
+  {"key": "lost_update", "title": "Overwriting each other", "question": "Is a change lost when two people edit one task?", "applies_to": ["task", "issue", "ticket", "board"], "techniques": ["lost_update", "stale_tab"], "dimension": "data_integrity"},
+  {"key": "order", "title": "Order that jumps back", "question": "Does the order on a board survive a reload and moves by several people?", "applies_to": ["board", "column", "backlog", "sprint"], "techniques": ["simultaneous_requests", "back_and_reload"], "dimension": "functional"},
+  {"key": "orphans", "title": "Parts without their whole", "question": "What happens to subtasks, comments and files when a task or project is deleted?", "applies_to": ["project", "task", "subtask", "milestone"], "techniques": ["use_after_delete", "inverse_operation"], "dimension": "data_integrity"},
+  {"key": "cycle", "title": "Tasks that depend on themselves", "question": "Can dependencies or parents form a circle?", "applies_to": ["subtask", "dependency", "epic", "task"], "techniques": ["boundary", "forbidden_transition"], "dimension": "business_logic"},
+  {"key": "former_member", "title": "Work for people who left", "question": "Can somebody without access to the project be assigned, or still open the task?", "applies_to": ["assignee", "member", "task", "project"], "techniques": ["session_change", "other_role_in"], "dimension": "security"}],
+ "typical_rules": [
+  {"key": "assignee", "statement": "Only members of a project can be assigned to its tasks.", "applies_to": ["task", "issue", "assignee"]},
+  {"key": "dates", "statement": "The end of a sprint or milestone is after its start.", "applies_to": ["sprint", "milestone"]},
+  {"key": "progress", "statement": "The progress of a project agrees with the state of its tasks.", "applies_to": ["project"]}]}

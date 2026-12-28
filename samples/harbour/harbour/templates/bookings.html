@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Bookings{% endblock %}
+{% block main %}
+<h1>{{ "Your bookings" if user.role == "member" else "Bookings" }}</h1>
+{% if rows %}
+<div class="scroll" tabindex="0" role="region" aria-label="Booking list">
+<table>
+  <thead><tr><th>Booking</th><th>Room</th><th>Member</th><th>Day</th><th>Time</th><th class="number">Price</th><th>Status</th></tr></thead>
+  <tbody>
+  {% for b in rows %}<tr><td><a href="/bookings/{{ b.id }}">Booking {{ b.id }}</a></td><td>{{ b.room }}</td><td>{{ b.member }}</td><td>{{ b.day | short_day }}</td><td>{{ b.start_hour }}:00 to {{ b.start_hour + b.hours }}:00</td><td class="number">{{ b.price_cents | money }}</td><td>{{ b.status | status }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}<p>No bookings yet. <a href="/rooms">Book a room</a></p>{% endif %}
+{% endblock %}

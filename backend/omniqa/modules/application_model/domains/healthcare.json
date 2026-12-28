@@ -1,0 +1,14 @@
+{"key": "healthcare", "name": "healthcare application",
+ "strong": ["patient", "prescription", "diagnosis", "medication", "medical record", "clinician", "physician", "dosage", "lab result", "allergy", "encounter", "vital sign", "immunization"],
+ "weak": ["appointment", "doctor", "clinic", "nurse", "treatment", "symptom", "insurance", "consent", "visit", "hospital", "ward", "referral", "care plan"],
+ "risks": [
+  {"key": "wrong_patient", "title": "Data of the wrong patient", "question": "Can an open tab, a fast change of patient or a late answer mix two patients?", "applies_to": ["patient", "prescription", "record", "medication"], "techniques": ["stale_tab", "second_tab", "simultaneous_requests"], "dimension": "data_integrity"},
+  {"key": "unauthorised_record", "title": "Records without a reason to see them", "question": "Can staff or patients open records that they have nothing to do with?", "applies_to": ["patient", "record", "result", "diagnosis"], "techniques": ["ownership", "other_role_in"], "dimension": "security"},
+  {"key": "dosage", "title": "Impossible doses", "question": "Are zero, negative, very large and unit-less doses refused?", "applies_to": ["dosage", "medication", "prescription"], "techniques": ["boundary", "required_field", "extreme_values"], "dimension": "business_logic"},
+  {"key": "allergy", "title": "Warnings that do not appear", "question": "Is there a warning when a medication does not fit a known allergy or another medication?", "applies_to": ["allergy", "medication", "prescription"], "techniques": ["cross_feature"], "dimension": "business_logic"},
+  {"key": "history", "title": "Changes without a trace", "question": "Is every change to a record kept with its author and time?", "applies_to": ["record", "diagnosis", "prescription", "result"], "techniques": ["state_transition", "lost_update"], "dimension": "data_integrity"}],
+ "typical_rules": [
+  {"key": "prescriber", "statement": "Only authorised clinicians can prescribe medication.", "applies_to": ["prescription", "medication"]},
+  {"key": "access", "statement": "Patients see only their own records.", "applies_to": ["patient", "record"]},
+  {"key": "signed", "statement": "A signed entry is corrected by an addition and never overwritten.", "applies_to": ["record", "encounter", "prescription"]},
+  {"key": "doctor_once", "statement": "A clinician has at most one appointment at a time.", "applies_to": ["appointment"]}]}

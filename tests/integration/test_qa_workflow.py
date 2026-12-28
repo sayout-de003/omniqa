@@ -15,6 +15,10 @@ from temporalio.worker import Worker
 pytestmark = pytest.mark.temporal
 
 
+ADDED = ("refresh_model", "plan_stateful", "ingest_stateful", "review_ux", "record_rules", "mission_needs_discovery", "next_round",
+         "finish_round", "finish_rounds")
+
+
 class Fake:
     """In-memory stand-in for the database. A job ends after `polls` checks with `outcome`."""
 
@@ -28,6 +32,9 @@ class Fake:
         self.max_open = 0
         self.paused = self.cancelled = False
         self.compatibility = False
+        self.stateful: list[str] | None = None  # what the stateful API tests find. None = there is nothing to test that way
+        self.rounds: list[list[str]] = []
+        self.explored = False
 
     def activities(self):
         def act(name):
@@ -39,7 +46,8 @@ class Fake:
 
             # Temporal reads the parameters, so each arity needs a real signature.
             extra = {"set_phase": 1, "job_states": 1, "job_error": 1, "enqueue_phase": 1, "ingest_phase": 2, "plan": 1,
-                     "enqueue_scenarios": 2, "skip_scenarios": 3, "ingest_audits": 1, "compatibility_scenarios": 1, "finalize_run": 2}.get(name, 0)
+                     "enqueue_scenarios": 2, "skip_scenarios": 3, "ingest_audits": 1, "compatibility_scenarios": 1, "finalize_run": 2,
+                     "ingest_stateful": 1, "next_round": 1, "finish_round": 1, "finish_rounds": 1}.get(name, 0)
             if extra == 0:
                 async def fn(o: str, r: str): return await run(o, r)
             elif extra == 1:
@@ -53,7 +61,7 @@ class Fake:
         return [act(n) for n in (
             "begin_run", "set_phase", "job_states", "job_error", "enqueue_phase", "ingest_phase", "plan", "enqueue_scenarios",
             "skip_scenarios", "enqueue_audits", "enqueue_load_test", "ingest_audits", "reproduction_targets", "investigate", "finalize_run",
-            "announce_run", "compatibility_scenarios")]
+            "announce_run", "compatibility_scenarios", *ADDED)]
 
     def _job(self, id_):
         self.jobs.setdefault(id_, 0)
@@ -84,6 +92,15 @@ class Fake:
     def reproduction_targets(self): return ["v0"]
     def investigate(self): pass
     def announce_run(self): pass
+    def refresh_model(self): pass
+    def plan_stateful(self): return None if self.stateful is None else self._job("stateful")
+    def ingest_stateful(self, job_id): return self.stateful
+    def review_ux(self): pass
+    def record_rules(self): pass
+    def mission_needs_discovery(self): return not self.explored
+    def next_round(self, number): return self.rounds[number - 1] if number <= len(self.rounds) else []
+    def finish_round(self, number): pass
+    def finish_rounds(self, last): self.settled = last
 
     def finalize_run(self, outcome, problems):
         self.final = (outcome, problems)

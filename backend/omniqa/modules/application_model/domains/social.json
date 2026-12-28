@@ -1,0 +1,13 @@
+{"key": "social", "name": "social network or community",
+ "strong": ["follower", "following", "news feed", "friend request", "direct message", "timeline", "hashtag", "unfollow", "like count", "newsfeed", "repost", "mention"],
+ "weak": ["post", "comment", "like", "profile", "friend", "message", "feed", "share", "group", "reaction", "story", "block", "report", "thread", "chat"],
+ "risks": [
+  {"key": "privacy", "title": "Private posts in public places", "question": "Do feeds, search, links and the API all respect who may see a post?", "applies_to": ["post", "profile", "feed", "search", "group"], "techniques": ["other_role_in", "ui_and_api", "odd_address"], "dimension": "security"},
+  {"key": "block", "title": "Contact after a block", "question": "Can a blocked person still see, mention or message the one who blocked them?", "applies_to": ["block", "message", "follower", "comment"], "techniques": ["state_transition", "session_change"], "dimension": "business_logic"},
+  {"key": "counters", "title": "Counters that drift", "question": "Do likes and followers stay right after fast repeated clicks and undo?", "applies_to": ["like", "follower", "reaction", "comment"], "techniques": ["double_submit", "simultaneous_requests", "inverse_operation"], "dimension": "data_integrity"},
+  {"key": "injection", "title": "Content that acts", "question": "Is text of visitors always shown as text, also in names, titles and previews?", "applies_to": ["post", "comment", "profile", "message"], "techniques": ["extreme_values"], "dimension": "security"},
+  {"key": "deleted", "title": "Deleted content that stays", "question": "Does a deleted post disappear from feeds, shares, search and notifications?", "applies_to": ["post", "comment", "story", "feed"], "techniques": ["use_after_delete"], "dimension": "functional"}],
+ "typical_rules": [
+  {"key": "author", "statement": "Only the author or a moderator can change or delete a post.", "applies_to": ["post", "comment"]},
+  {"key": "like_once", "statement": "One person counts once in the likes of a post.", "applies_to": ["like", "reaction"]},
+  {"key": "blocked", "statement": "A blocked person cannot send messages to the one who blocked them.", "applies_to": ["block", "message"]}]}

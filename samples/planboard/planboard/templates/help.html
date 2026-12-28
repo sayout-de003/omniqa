@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Help{% endblock %}
+{% block main %}
+<h1>How Planboard works</h1>
+<h2>Roles</h2>
+<ul>
+  <li>Members work on tasks. Admins also manage projects, members and invitations. Owners also manage the subscription.</li>
+  <li>Only an owner can invite another owner or remove one. Nobody can remove themselves.</li>
+  <li>Each workspace is on its own. You see projects, tasks and people of your workspace only.</li>
+</ul>
+<h2>Projects and tasks</h2>
+<ul>
+  <li>Archive a project when it is finished. It keeps its tasks, which cannot be changed until you restore it.</li>
+  <li>Archived projects do not count towards your plan and are not part of the dashboard.</li>
+  <li>Restoring needs a free place in the plan, just like a new project.</li>
+  <li>Deleting a project deletes its tasks for good.</li>
+</ul>
+<h2>Members and invitations</h2>
+<ul>
+  <li>An open invitation takes a seat. Each address can have one open invitation.</li>
+  <li>An invitation link works once. It stops working when the invitation is revoked.</li>
+  <li>When a member is removed, their tasks stay and become unassigned.</li>
+  <li>This demonstration sends no real mail: the link is shown beside the invitation.</li>
+</ul>
+<h2>Plans</h2>
+<ul>{% for name, limits in plans.items() %}<li>{{ name }}: {{ limits.projects }} active projects and {{ limits.seats }} seats</li>{% endfor %}</ul>
+<p>You can change to a smaller plan once your workspace fits into it. A cancelled workspace is read-only: everything stays
+  visible and nothing can be added or changed until an owner reactivates it.</p>
+{% endblock %}

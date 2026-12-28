@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Products{% endblock %}
+{% block main %}
+<h1>Products</h1>
+<form method="get" action="/products" role="search" class="row">
+  <label for="q">Search</label>
+  <input id="q" name="q" type="search" maxlength="100" value="{{ q }}">
+  <button>Search</button>
+</form>
+{% if rows %}
+<div class="scroll" tabindex="0" role="region" aria-label="Product list">
+<table>
+  <thead><tr><th>Product</th><th class="number">Price</th><th>Availability</th></tr></thead>
+  <tbody>
+  {% for p in rows %}<tr><td><a href="/products/{{ p.id }}">{{ p.name }}</a></td><td class="number">{{ p.price_cents | money }}</td><td>{{ "In stock" if p.stock > 0 else "Sold out" }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}<p>No products match your search. <a href="/products">Show all products</a></p>{% endif %}
+{% endblock %}

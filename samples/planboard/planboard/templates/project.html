@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}{{ p.name }}{% endblock %}
+{% block main %}
+<h1>{{ p.name }}</h1>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<p>Status: <strong>{{ p.status }}</strong></p>
+{% if p.description %}<p>{{ p.description }}</p>{% endif %}
+{% if user.role != "member" %}
+<div class="row">
+  <a href="/projects/{{ p.id }}/edit">Edit project</a>
+  {% if p.status == "active" %}
+  <form method="post" action="/projects/{{ p.id }}/archive" data-confirm="Archive {{ p.name }}? You can restore it later."><button class="plain">Archive project</button></form>
+  {% else %}
+  <form method="post" action="/projects/{{ p.id }}/restore"><button class="plain">Restore project</button></form>
+  {% endif %}
+  <form method="post" action="/projects/{{ p.id }}/delete"><button class="danger">Delete project</button></form>
+</div>
+{% endif %}
+<h2>Tasks</h2>
+{% if tasks %}
+<div class="scroll" tabindex="0" role="region" aria-label="Task list">
+<table>
+  <thead><tr><th>Task</th><th>Assigned to</th><th class="number">Estimate in hours</th><th>Status</th>{% if p.status == "active" %}<th>Actions</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for t in tasks %}<tr><td>{{ t.title }}</td><td>{{ t.assignee or "Nobody" }}</td><td class="number">{{ t.estimate_hours }}</td><td>{{ t.status }}</td>
+    {% if p.status == "active" %}<td><div class="row">
+      <form method="post" action="/tasks/{{ t.id }}/move" class="row">
+        <select name="status" aria-label="New status of {{ t.title }}">{% for s in statuses %}<option {% if s == t.status %}selected{% endif %}>{{ s }}</option>{% endfor %}</select>
+        <button class="plain" aria-label="Move {{ t.title }}">Move</button></form>
+      <form method="post" action="/tasks/{{ t.id }}/delete" data-confirm="Delete the task {{ t.title }}?"><button class="plain" aria-label="Delete {{ t.title }}">Delete</button></form></div></td>{% endif %}</tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}<p>No tasks yet.</p>{% endif %}
+{% if p.status == "active" %}
+<h2>Add a task</h2>
+<form method="post" action="/projects/{{ p.id }}/tasks" class="card">
+  <label for="title">Title</label>
+  <input id="title" name="title" maxlength="200" required>
+  <label for="estimate">Estimate in hours</label>
+  <input id="estimate" name="estimate" type="number" min="0" max="1000" value="0" required>
+  <label for="assignee">Assigned to</label>
+  <select id="assignee" name="assignee"><option value="">Nobody</option>{% for m in people %}<option value="{{ m.id }}">{{ m.name }}</option>{% endfor %}</select>
+  <button>Add task</button>
+</form>
+{% else %}<p>This project is archived. Restore it to change its tasks.</p>{% endif %}
+<p><a href="/projects">Back to projects</a></p>
+{% endblock %}

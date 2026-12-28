@@ -1,0 +1,14 @@
+{"key": "booking", "name": "booking or reservation system",
+ "strong": ["booking", "reservation", "check in date", "check out date", "availability", "time slot", "timeslot", "guest count", "room type", "itinerary", "seat map", "no show", "book now"],
+ "weak": ["room", "slot", "calendar", "guest", "hotel", "flight", "schedule", "capacity", "night", "arrival", "departure", "venue", "event", "ticket", "cancel"],
+ "risks": [
+  {"key": "double_booking", "title": "One place given twice", "question": "Can two people book the same slot when they confirm at the same moment?", "applies_to": ["booking", "reservation", "slot", "room", "seat"], "techniques": ["last_item", "simultaneous_requests"], "dimension": "data_integrity"},
+  {"key": "overlap", "title": "Overlapping periods", "question": "Are periods that touch, overlap or lie inside each other judged correctly?", "applies_to": ["booking", "reservation", "availability", "room"], "techniques": ["boundary"], "dimension": "business_logic"},
+  {"key": "time_zone", "title": "The wrong day", "question": "Is the time right for visitors in another time zone and when the clocks change?", "applies_to": ["slot", "calendar", "booking", "schedule", "event"], "techniques": ["boundary", "ui_and_api"], "dimension": "functional"},
+  {"key": "past_or_reversed", "title": "Impossible dates", "question": "Are dates in the past and an end before the start refused?", "applies_to": ["booking", "reservation", "arrival", "date"], "techniques": ["boundary", "required_field"], "dimension": "business_logic"},
+  {"key": "cancelled_slot", "title": "Slots that stay blocked", "question": "Is a slot free again after a cancellation or an abandoned payment, exactly once?", "applies_to": ["cancel", "booking", "reservation", "availability"], "techniques": ["inverse_operation", "interruption", "repeated_request"], "dimension": "data_integrity"}],
+ "typical_rules": [
+  {"key": "exclusive", "statement": "A slot is never booked beyond its capacity.", "applies_to": ["slot", "booking", "reservation", "room"]},
+  {"key": "order_of_dates", "statement": "The end of a booking is after its start.", "applies_to": ["booking", "reservation"]},
+  {"key": "release", "statement": "Cancelling a booking makes its place available again.", "applies_to": ["booking", "reservation"]},
+  {"key": "past", "statement": "A booking in the past cannot be made.", "applies_to": ["booking", "reservation"]}]}

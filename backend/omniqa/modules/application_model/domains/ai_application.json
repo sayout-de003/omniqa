@@ -1,0 +1,14 @@
+{"key": "ai_application", "name": "application built on an AI model",
+ "strong": ["prompt", "chat completion", "embedding", "system prompt", "vector store", "knowledge base", "completion", "llm", "model provider", "token usage", "prompt template", "playground", "regenerate"],
+ "weak": ["conversation", "assistant", "agent", "model", "message", "generate", "document", "chat", "chatbot", "temperature", "source", "citation", "feedback", "token"],
+ "risks": [
+  {"key": "injection", "title": "Instructions hidden in content", "question": "Does text in a document, page or message change what the assistant may do?", "applies_to": ["prompt", "document", "conversation", "assistant", "agent", "chat"], "techniques": ["extreme_values", "cross_feature"], "dimension": "security"},
+  {"key": "conversation_leak", "title": "Conversations of other people", "question": "Can a conversation, file or answer of somebody else be reached by its id or through the answers?", "applies_to": ["conversation", "chat", "document", "knowledge"], "techniques": ["ownership", "odd_address"], "dimension": "security"},
+  {"key": "interrupted_answer", "title": "Answers that stop halfway", "question": "What is kept and shown when the answer is slow, stopped, malformed or never comes?", "applies_to": ["chat", "completion", "generate", "conversation", "assistant"], "techniques": ["interruption", "failure_while_saving", "retry"], "dimension": "reliability"},
+  {"key": "cost", "title": "Costs without a limit", "question": "Do limits hold for very long input, repeated clicks and several requests at once?", "applies_to": ["generate", "token", "completion", "usage", "prompt"], "techniques": ["extreme_values", "double_submit", "simultaneous_requests"], "dimension": "business_logic"},
+  {"key": "unsafe_output", "title": "Output that is trusted", "question": "Is generated text shown as text, and checked before it is used for an action?", "applies_to": ["completion", "agent", "generate", "assistant", "message"], "techniques": ["extreme_values"], "dimension": "security"}],
+ "typical_rules": [
+  {"key": "own_conversations", "statement": "People see only their own conversations and the ones shared with them.", "applies_to": ["conversation", "chat"]},
+  {"key": "failed_answer", "statement": "A failed answer is shown as failed and can be asked for again without losing the question.", "applies_to": ["chat", "completion", "conversation", "generate"]},
+  {"key": "limits", "statement": "Usage limits hold whichever way the model is called.", "applies_to": ["token", "usage", "generate"]},
+  {"key": "deleted_sources", "statement": "Deleted documents are no longer used in answers.", "applies_to": ["document", "knowledge"]}]}

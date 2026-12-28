@@ -1,3 +1,3 @@
-from .base import LLMError, LLMProvider, LLMReply, get_provider
+from .base import LLMError, LLMImage, LLMProvider, LLMReply, get_provider, prepare_image
 
-__all__ = ["LLMError", "LLMProvider", "LLMReply", "get_provider"]
+__all__ = ["LLMError", "LLMImage", "LLMProvider", "LLMReply", "get_provider", "prepare_image"]

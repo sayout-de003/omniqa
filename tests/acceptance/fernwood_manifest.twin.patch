@@ -1,0 +1,401 @@
+diff --git a/fernwood/api.py b/fernwood/api.py
+index 6a124c8..51a1c3a 100644
+--- a/fernwood/api.py
++++ b/fernwood/api.py
+@@ -38,7 +38,7 @@ class ProductOut(BaseModel):
+ 
+ 
+ class QuantityIn(BaseModel):
+-    quantity: int = Field(le=shop.MAX_QUANTITY)
++    quantity: int = Field(ge=1, le=shop.MAX_QUANTITY)
+ 
+ 
+ class CouponIn(BaseModel):
+@@ -56,6 +56,7 @@ class CartLine(BaseModel):
+ class CartOut(BaseModel):
+     items: list[CartLine]
+     coupon: str | None
++    message: str
+     subtotal_cents: int
+     discount_cents: int
+     shipping_cents: int
+@@ -107,7 +108,7 @@ def cart_out(db: sqlite3.Connection, user_id: int) -> CartOut:
+     cart = shop.get_cart(db, user_id)
+     return CartOut(items=[CartLine(product_id=x["id"], **{k: x[k] for k in ("name", "quantity", "price_cents", "line_cents")})
+                           for x in cart.lines],
+-                   coupon=cart.coupon, subtotal_cents=cart.subtotal, discount_cents=cart.discount,
++                   coupon=cart.coupon, message=cart.message, subtotal_cents=cart.subtotal, discount_cents=cart.discount,
+                    shipping_cents=cart.shipping, total_cents=cart.total)
+ 
+ 
+diff --git a/fernwood/db.py b/fernwood/db.py
+index f9bda28..904842c 100644
+--- a/fernwood/db.py
++++ b/fernwood/db.py
+@@ -28,7 +28,7 @@ create table orders (
+   id integer primary key, user_id integer not null references users(id), status text not null, coupon_code text,
+   subtotal_cents integer not null, discount_cents integer not null, shipping_cents integer not null,
+   total_cents integer not null, refunded_cents integer not null default 0, name text not null, address text not null,
+-  card_last4 text not null, created_at text not null
++  card_last4 text not null, checkout_key text, created_at text not null, unique (user_id, checkout_key)
+ );
+ create table order_lines (
+   id integer primary key, order_id integer not null references orders(id) on delete cascade,
+diff --git a/fernwood/pages.py b/fernwood/pages.py
+index 23780ce..2ef6140 100644
+--- a/fernwood/pages.py
++++ b/fernwood/pages.py
+@@ -1,4 +1,5 @@
+ import re
++import secrets
+ import sqlite3
+ from pathlib import Path
+ from typing import Annotated
+@@ -120,9 +121,12 @@ def add_to_cart(request: Request, user: User, db: Db, product_id: Text = "", qua
+     if count is None or not 1 <= count <= shop.MAX_QUANTITY:
+         return show_cart(request, user, db, f"Enter a quantity from 1 to {shop.MAX_QUANTITY}.", 422)
+     try:
+-        shop.add(db, user["id"], to_int(product_id) or 0, count)
++        added = shop.add(db, user["id"], to_int(product_id) or 0, count)
+     except shop.ShopError as e:
+         return show_cart(request, user, db, str(e), 422)
++    if added < count:
++        return show_cart(request, user, db, f"We could add only {added} of {count}, because of the stock or the limit of "
++                                            f"{shop.MAX_QUANTITY} per product.")
+     return go("/cart", "added")
+ 
+ 
+@@ -161,7 +165,9 @@ def remove_coupon(user: User, db: Db):
+ 
+ # ---- checkout ----
+ def show_checkout(request: Request, user: sqlite3.Row, db: sqlite3.Connection, form: dict, errors: dict, status: int = 200):
+-    return render(request, "checkout.html", user, status, cart=shop.get_cart(db, user["id"]), form=form, errors=errors)
++    summary = shop.get_cart(db, user["id"])
++    return render(request, "checkout.html", user, status, cart=summary, form=form, errors=errors,
++                  key=secrets.token_urlsafe(16))
+ 
+ 
+ @router.get("/checkout")
+@@ -172,7 +178,7 @@ def checkout_page(request: Request, user: User, db: Db):
+ 
+ 
+ @router.post("/checkout")
+-def checkout(request: Request, user: User, db: Db, name: Text = "", address: Text = "", card: Text = ""):
++def checkout(request: Request, user: User, db: Db, name: Text = "", address: Text = "", card: Text = "", key: Text = ""):
+     form = {"name": name.strip()[:100], "address": address.strip()[:300]}
+     errors = {}
+     if not form["name"]:
+@@ -184,11 +190,12 @@ def checkout(request: Request, user: User, db: Db, name: Text = "", address: Tex
+     if errors:
+         return show_checkout(request, user, db, form, errors, 422)
+     try:
+-        order_id = shop.checkout(db, user["id"], form["name"], form["address"], card)
++        order_id = shop.checkout(db, user["id"], form["name"], form["address"], card, key[:40] or None)
+     except shop.ShopError as e:
+         return show_cart(request, user, db, str(e), 409)
+     except payments.Declined:
+-        return render(request, "payment.html", user, 402, code="402-17")
++        errors["card"] = "Your card was declined and nothing was charged. Check the number or use another card."
++        return show_checkout(request, user, db, form, errors, 402)
+     return go(f"/orders/{order_id}", "ordered")
+ 
+ 
+@@ -224,7 +231,7 @@ def order_page(request: Request, order_id: Id, user: User, db: Db):
+ 
+ @router.get("/orders/{order_id}/invoice")
+ def invoice(request: Request, order_id: Id, user: User, db: Db):
+-    order = row_or_404(db, "orders", order_id)
++    order = visible_order(db, order_id, user)
+     lines = db.execute("select * from order_lines where order_id = ? order by id", (order_id,)).fetchall()
+     return render(request, "invoice.html", user, o=order, lines=lines)
+ 
+@@ -264,8 +271,9 @@ def refund_order(request: Request, order_id: Id, user: Staff, db: Db, amount: Te
+ 
+ 
+ # ---- administration ----
+-def product_form(sku: Text = "", name: Text = "", description: Text = "", price: Text = "", stock: Text = "") -> dict[str, str]:
+-    return {"sku": sku, "name": name, "description": description, "price": price, "stock": stock}
++def product_form(sku: Text = "", name: Text = "", description: Text = "", price: Text = "", stock: Text = "",
++                 version: Text = "") -> dict[str, str]:
++    return {"sku": sku, "name": name, "description": description, "price": price, "stock": stock, "version": version}
+ 
+ 
+ ProductForm = Annotated[dict[str, str], Depends(product_form)]
+@@ -324,11 +332,15 @@ def update_product(request: Request, product_id: Id, user: Manager, db: Db, form
+     values, errors = product_values(form)
+     if not errors:
+         try:
+-            db.execute(
++            saved = db.execute(
+                 "update products set sku = :sku, name = :name, description = :description, price_cents = :price_cents, "
+-                "stock = :stock, version = version + 1 where id = :id", values | {"id": product_id})
++                "stock = :stock, version = version + 1 where id = :id and version = :version",
++                values | {"id": product_id, "version": to_int(form["version"])})
+             db.commit()
+-            return go("/manage/products", "updated")
++            if saved.rowcount:
++                return go("/manage/products", "updated")
++            errors["form"] = "Someone else changed this product after you opened it. Reload the page to see the new values."
++            return render(request, "product_form.html", user, 409, form=form, errors=errors, p=p)
+         except sqlite3.IntegrityError:
+             errors["sku"] = "This SKU is already in use."
+     return render(request, "product_form.html", user, 422, form=form, errors=errors, p=p)
+diff --git a/fernwood/shop.py b/fernwood/shop.py
+index 03f2a4b..0dd012b 100644
+--- a/fernwood/shop.py
++++ b/fernwood/shop.py
+@@ -19,6 +19,7 @@ class ShopError(Exception):
+ class Cart:
+     lines: list[sqlite3.Row]
+     coupon: str | None
++    message: str
+     subtotal: int
+     discount: int
+     shipping: int
+@@ -60,12 +61,15 @@ def get_cart(db: sqlite3.Connection, user_id: int) -> Cart:
+     lines = cart_lines(db, user_id)
+     subtotal = sum(x["line_cents"] for x in lines)
+     chosen = db.execute("select coupon_code from carts where user_id = ?", (user_id,)).fetchone()
+-    code, discount = None, 0
++    code, discount, message = None, 0, ""
+     if chosen and lines:
+-        coupon = db.execute("select * from coupons where code = ?", (chosen["coupon_code"],)).fetchone()
+-        code, discount = coupon["code"], discount_for(coupon, subtotal)
+-    shipping = 0 if not lines or subtotal >= FREE_SHIPPING_FROM else SHIPPING
+-    return Cart(lines, code, subtotal, discount, shipping, subtotal - discount + shipping)
++        try:
++            coupon = usable_coupon(db, user_id, chosen["coupon_code"], subtotal)
++            code, discount = coupon["code"], discount_for(coupon, subtotal)
++        except ShopError as e:
++            message = str(e)
++    shipping = 0 if not lines or subtotal - discount >= FREE_SHIPPING_FROM else SHIPPING
++    return Cart(lines, code, message, subtotal, discount, shipping, subtotal - discount + shipping)
+ 
+ 
+ def set_quantity(db: sqlite3.Connection, user_id: int, product_id: int, quantity: int) -> None:
+@@ -79,14 +83,16 @@ def set_quantity(db: sqlite3.Connection, user_id: int, product_id: int, quantity
+     db.commit()
+ 
+ 
+-def add(db: sqlite3.Connection, user_id: int, product_id: int, quantity: int) -> None:
+-    """Adds to what is in the cart, up to the stock and the limit per product."""
++def add(db: sqlite3.Connection, user_id: int, product_id: int, quantity: int) -> int:
++    """Adds to what is in the cart and returns the new quantity, which stock and the limit per product may cap."""
+     product = db.execute("select * from products where id = ? and active = 1", (product_id,)).fetchone()
+     if product is None or product["stock"] < 1:
+         raise ShopError("This product is not available.")
+     row = db.execute("select quantity from cart_items where user_id = ? and product_id = ?", (user_id, product_id)).fetchone()
+     held = row["quantity"] if row else 0
+-    set_quantity(db, user_id, product_id, min(held + quantity, product["stock"], MAX_QUANTITY))
++    new = min(held + quantity, product["stock"], MAX_QUANTITY)
++    set_quantity(db, user_id, product_id, new)
++    return new - held
+ 
+ 
+ def remove(db: sqlite3.Connection, user_id: int, product_id: int) -> None:
+@@ -110,12 +116,13 @@ def drop_coupon(db: sqlite3.Connection, user_id: int) -> None:
+ 
+ 
+ # ---- orders ----
+-def insert_order(db: sqlite3.Connection, user_id: int, cart: Cart, name: str, address: str, card: str) -> int:
++def insert_order(db: sqlite3.Connection, user_id: int, cart: Cart, status: str, name: str, address: str, card: str,
++                 key: str | None) -> int:
+     order_id = db.execute(
+         "insert into orders (user_id, status, coupon_code, subtotal_cents, discount_cents, shipping_cents, total_cents, "
+-        "name, address, card_last4, created_at) values (?, 'paid', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+-        (user_id, cart.coupon, cart.subtotal, cart.discount, cart.shipping, cart.total, name, address,
+-         card.replace(" ", "")[-4:], now())).lastrowid
++        "name, address, card_last4, checkout_key, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
++        (user_id, status, cart.coupon, cart.subtotal, cart.discount, cart.shipping, cart.total, name, address,
++         card.replace(" ", "")[-4:], key, now())).lastrowid
+     db.executemany("insert into order_lines (order_id, product_id, name, quantity, price_cents) values (?, ?, ?, ?, ?)",
+                    [(order_id, x["id"], x["name"], x["quantity"], x["price_cents"]) for x in cart.lines])
+     return order_id
+@@ -126,32 +133,57 @@ def record_payment(db: sqlite3.Connection, order_id: int, kind: str, amount: int
+                (order_id, kind, amount, reference, now()))
+ 
+ 
+-def checkout(db: sqlite3.Connection, user_id: int, name: str, address: str, card: str) -> int:
++def checkout(db: sqlite3.Connection, user_id: int, name: str, address: str, card: str, key: str | None = None) -> int:
++    db.execute("begin immediate")
++    if key:
++        placed = db.execute("select id from orders where user_id = ? and checkout_key = ?", (user_id, key)).fetchone()
++        if placed:
++            db.rollback()
++            return placed["id"]
+     cart = get_cart(db, user_id)
+     if not cart.lines:
++        db.rollback()
+         raise ShopError("Your cart is empty.")
++    # Items and cart are taken before the payment, so that nobody else can order them in the meantime.
+     for x in cart.lines:
+-        if x["quantity"] > x["stock"]:
++        if not db.execute("update products set stock = stock - ?, version = version + 1 where id = ? and stock >= ?",
++                          (x["quantity"], x["id"], x["quantity"])).rowcount:
++            db.rollback()
+             raise ShopError(f"Only {x['stock']} of {x['name']} in stock. Change the quantity in your cart.")
+-    reference = payments.charge(card, cart.total)
+-    order_id = insert_order(db, user_id, cart, name, address, card)
+-    record_payment(db, order_id, "charge", cart.total, reference)
+-    for x in cart.lines:
+-        db.execute("update products set stock = stock - ?, version = version + 1 where id = ?", (x["quantity"], x["id"]))
++    order_id = insert_order(db, user_id, cart, "pending", name, address, card, key)
+     db.execute("delete from cart_items where user_id = ?", (user_id,))
+     db.execute("delete from carts where user_id = ?", (user_id,))
+     db.commit()
++    try:
++        reference = payments.charge(card, cart.total)
++    except payments.Declined:
++        release(db, user_id, order_id, cart)
++        raise
++    db.execute("update orders set status = 'paid' where id = ?", (order_id,))
++    record_payment(db, order_id, "charge", cart.total, reference)
++    db.commit()
+     return order_id
+ 
+ 
++def release(db: sqlite3.Connection, user_id: int, order_id: int, cart: Cart) -> None:
++    for x in cart.lines:
++        db.execute("update products set stock = stock + ?, version = version + 1 where id = ?", (x["quantity"], x["id"]))
++        db.execute("insert or ignore into cart_items (user_id, product_id, quantity) values (?, ?, ?)",
++                   (user_id, x["id"], x["quantity"]))
++    if cart.coupon:
++        db.execute("insert or ignore into carts (user_id, coupon_code) values (?, ?)", (user_id, cart.coupon))
++    db.execute("delete from orders where id = ?", (order_id,))
++    db.commit()
++
++
+ def cancel(db: sqlite3.Connection, order: sqlite3.Row) -> None:
+     done = db.execute("update orders set status = 'cancelled', refunded_cents = total_cents where id = ? "
+-                      "and status != 'cancelled'", (order["id"],))
++                      "and status in ('paid', 'packed')", (order["id"],))
+     if not done.rowcount:
+         db.rollback()
+-        raise ShopError("This order is already cancelled.")
+-    line = db.execute("select product_id, quantity from order_lines where order_id = ?", (order["id"],)).fetchone()
+-    db.execute("update products set stock = stock + ?, version = version + 1 where id = ?", (line["quantity"], line["product_id"]))
++        raise ShopError(f"This order is {order['status']} and can no longer be cancelled.")
++    for line in db.execute("select product_id, quantity from order_lines where order_id = ?", (order["id"],)).fetchall():
++        db.execute("update products set stock = stock + ?, version = version + 1 where id = ?", (line["quantity"], line["product_id"]))
+     record_payment(db, order["id"], "refund", order["total_cents"], payments.refund(order["total_cents"]))
+     db.commit()
+ 
+@@ -170,21 +202,20 @@ def refund(db: sqlite3.Connection, order: sqlite3.Row, amount: int) -> None:
+         raise ShopError("Only a delivered order can be refunded.")
+     if amount < 1:
+         raise ShopError("Enter an amount above zero.")
+-    if amount > order["total_cents"]:
+-        raise ShopError(f"At most {money(order['total_cents'])} can be refunded.")
+     done = db.execute("update orders set refunded_cents = refunded_cents + :amount, "
+                       "status = case when refunded_cents + :amount >= total_cents then 'refunded' else status end "
+-                      "where id = :id and status = 'delivered'", {"amount": amount, "id": order["id"]})
++                      "where id = :id and status = 'delivered' and refunded_cents + :amount <= total_cents",
++                      {"amount": amount, "id": order["id"]})
+     if not done.rowcount:
+         db.rollback()
+-        raise ShopError("This order is already refunded.")
++        raise ShopError(f"At most {money(order['total_cents'] - order['refunded_cents'])} can still be refunded.")
+     record_payment(db, order["id"], "refund", amount, payments.refund(amount))
+     db.commit()
+ 
+ 
+ def sales(db: sqlite3.Connection) -> dict[str, int]:
+     row = db.execute("select count(*) as orders, coalesce(sum(total_cents), 0) as revenue, "
+-                     "coalesce(sum(case when status != 'cancelled' then refunded_cents end), 0) as refunds "
+-                     "from orders").fetchone()
++                     "coalesce(sum(refunded_cents), 0) as refunds from orders "
++                     "where status not in ('cancelled', 'pending')").fetchone()
+     return {"orders": row["orders"], "revenue_cents": row["revenue"], "refunds_cents": row["refunds"],
+             "net_cents": row["revenue"] - row["refunds"]}
+diff --git a/fernwood/static/app.css b/fernwood/static/app.css
+index ca4bdcf..7271fe3 100644
+--- a/fernwood/static/app.css
++++ b/fernwood/static/app.css
+@@ -34,6 +34,3 @@ dd { margin: 0; }
+   .columns { grid-template-columns: 1fr; }
+   th, td { padding: .4rem; }
+ }
+-@media (max-width: 480px) {
+-  .summary { display: none; }
+-}
+diff --git a/fernwood/static/app.js b/fernwood/static/app.js
+index 5a03fdd..6724ee3 100644
+--- a/fernwood/static/app.js
++++ b/fernwood/static/app.js
+@@ -4,6 +4,14 @@ document.querySelectorAll("form[data-confirm]").forEach((form) => {
+   });
+ });
+ 
++document.querySelectorAll("form[data-once]").forEach((form) => {
++  form.addEventListener("submit", () => {
++    const button = form.querySelector("button");
++    button.disabled = true;
++    button.textContent = form.dataset.once;
++  });
++});
++
+ window.addEventListener("pageshow", (event) => {
+   if (event.persisted) window.location.reload();
+ });
+diff --git a/fernwood/templates/checkout.html b/fernwood/templates/checkout.html
+index cd630df..d693240 100644
+--- a/fernwood/templates/checkout.html
++++ b/fernwood/templates/checkout.html
+@@ -4,7 +4,8 @@
+ {% block main %}
+ <h1>Checkout</h1>
+ <div class="panel">{% include "totals.html" %}</div>
+-<form method="post" action="/checkout" class="card">
++<form method="post" action="/checkout" class="card" data-once="Paying...">
++  <input type="hidden" name="key" value="{{ key }}">
+   <label for="name">Recipient</label>
+   <input id="name" name="name" autocomplete="name" maxlength="100" value="{{ form.name }}" required {{ f.invalid(errors, "name") }}>
+   {{ f.error(errors, "name") }}
+diff --git a/fernwood/templates/order.html b/fernwood/templates/order.html
+index 0536951..45f25da 100644
+--- a/fernwood/templates/order.html
++++ b/fernwood/templates/order.html
+@@ -3,7 +3,7 @@
+ {% block main %}
+ <h1>Order {{ o.id }}</h1>
+ {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+-<p>Status: <strong>{{ o.status }}</strong></p>
++<p>Status: <strong>{{ "payment in progress" if o.status == "pending" else o.status }}</strong></p>
+ {% include "lines.html" %}
+ <p>Delivery to {{ o.name }}, {{ o.address }}. Paid with the card ending in {{ o.card_last4 }}.</p>
+ <div class="row">
+diff --git a/fernwood/templates/payment.html b/fernwood/templates/payment.html
+deleted file mode 100644
+index 42b6db1..0000000
+--- a/fernwood/templates/payment.html
++++ /dev/null
+@@ -1,6 +0,0 @@
+-{% extends "base.html" %}
+-{% block title %}Payment{% endblock %}
+-{% block main %}
+-<h1>Error {{ code }}</h1>
+-<p>Transaction rejected.</p>
+-{% endblock %}
+diff --git a/fernwood/templates/product_form.html b/fernwood/templates/product_form.html
+index 42c6392..f5f5e33 100644
+--- a/fernwood/templates/product_form.html
++++ b/fernwood/templates/product_form.html
+@@ -4,7 +4,9 @@
+ {% block title %}{{ heading }}{% endblock %}
+ {% block main %}
+ <h1>{{ heading }}</h1>
++{{ f.error(errors, "form") }}
+ <form method="post" class="card">
++  {% if p %}<input type="hidden" name="version" value="{{ form.version }}">{% endif %}
+   <label for="sku">SKU</label>
+   <input id="sku" name="sku" maxlength="20" value="{{ form.sku }}" required {{ f.invalid(errors, "sku") }}>
+   {{ f.error(errors, "sku") }}
+diff --git a/fernwood/templates/totals.html b/fernwood/templates/totals.html
+index 54d945a..ee94e60 100644
+--- a/fernwood/templates/totals.html
++++ b/fernwood/templates/totals.html
+@@ -4,3 +4,4 @@
+   <dt>Shipping</dt><dd>{{ cart.shipping | money if cart.shipping else "Free" }}</dd>
+   <dt>Total</dt><dd><strong>{{ cart.total | money }}</strong></dd>
+ </dl>
++{% if cart.message %}<p class="error">{{ cart.message }}</p>{% endif %}

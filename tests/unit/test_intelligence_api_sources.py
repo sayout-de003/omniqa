@@ -38,6 +38,16 @@ def test_every_violation_breaks_the_schema_and_every_limit_keeps_it():
     assert GOOD == json.loads(json.dumps(GOOD)) and len(cases(BODY, GOOD, limit=5)) == 5
 
 
+def test_a_limit_is_compared_with_its_neighbour():
+    schema = {"type": "object", "properties": {"amount": {"type": "integer", "minimum": 1, "maximum": 50},
+                                               "shelf_id": {"type": "integer", "minimum": 1, "maximum": 50}, "name": {"type": "string"}}}
+    found = {c.key: c for c in cases(schema, {"amount": 5, "shelf_id": 1, "name": "x"}, limit=100)}
+    assert (found["accepts_max_amount"].body["amount"], found["accepts_max_amount"].inside["amount"]) == (50, 49)
+    assert (found["accepts_min_amount"].body["amount"], found["accepts_min_amount"].inside["amount"]) == (1, 2)
+    # Another record has to exist, so a refusal says nothing about the limit. Above the limit it is still tried.
+    assert "accepts_max_shelf_id" not in found and "max_shelf_id" in found
+
+
 def test_uncertain_schemas_break_nothing():
     either = {"properties": {"x": {"anyOf": [{"type": "string"}, {"type": "integer"}]}}}
     assert cases(either, {"x": "1"}) == [] and cases({}, {"x": 1}) == [] and cases(BODY, ["no object"]) == []

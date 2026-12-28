@@ -34,6 +34,7 @@ class Placeholders:
     account: Any = None
     vars: dict[str, str] = field(default_factory=dict)
     data: dict[str, str] = field(default_factory=dict)  # ScenarioSpec.test_data: only what the scenario uses
+    _numbers: dict[str, int | float] = field(default_factory=dict, repr=False)
 
     _RE = re.compile(r"\{\{\s*([\w.-]+)\s*\}\}")
 
@@ -51,13 +52,22 @@ class Placeholders:
             return self.data[name[5:]].replace("{{unique}}", self.unique)
         raise TestDefect(f"Unknown placeholder {{{{{name}}}}}")
 
-    def resolve(self, v: Any) -> Any:
+    def keep_type(self, name: str, value: Any) -> None:
+        """A captured JSON number stays a number inside a JSON body: many APIs refuse "5" as an id."""
+        self._numbers.pop(name, None)
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            self._numbers[name] = value
+
+    def resolve(self, v: Any, body: bool = False) -> Any:
         if isinstance(v, str):
+            whole = self._RE.fullmatch(v) if body else None
+            if whole and (name := whole.group(1).removeprefix("vars.")) != whole.group(1) and name in self._numbers:
+                return self._numbers[name]
             return self._RE.sub(self._one, v)
         if isinstance(v, dict):
-            return {k: self.resolve(x) for k, x in v.items()}
+            return {k: self.resolve(x, body or k == "json_body") for k, x in v.items()}
         if isinstance(v, list):
-            return [self.resolve(x) for x in v]
+            return [self.resolve(x, body) for x in v]
         return v
 
     def model(self, m):

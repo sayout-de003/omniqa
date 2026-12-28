@@ -1,0 +1,14 @@
+{"key": "saas", "name": "subscription software for organizations",
+ "strong": ["workspace", "tenant", "seat", "subscription plan", "billing portal", "trial", "upgrade plan", "webhook endpoint", "api key", "usage limit", "invite member", "audit log", "single sign on"],
+ "weak": ["organization", "team", "member", "invitation", "plan", "subscription", "billing", "integration", "webhook", "quota", "usage", "role", "permission", "invoice"],
+ "risks": [
+  {"key": "tenant_leak", "title": "Data of another organization", "question": "Can a member of one organization read or change anything of another by its id?", "applies_to": ["organization", "workspace", "tenant", "team", "member"], "techniques": ["ownership", "other_role_in", "odd_address"], "dimension": "security"},
+  {"key": "removed_member", "title": "Access after removal", "question": "Does a removed member lose access at once, also in an open session and with old keys?", "applies_to": ["member", "team", "invitation", "key"], "techniques": ["session_change", "stale_tab"], "dimension": "security"},
+  {"key": "seat_limit", "title": "Using more than the plan includes", "question": "Do the limits of a plan hold when several requests arrive together or after a downgrade?", "applies_to": ["seat", "plan", "quota", "usage", "subscription"], "techniques": ["boundary", "simultaneous_requests"], "dimension": "business_logic"},
+  {"key": "role_escalation", "title": "Giving oneself more rights", "question": "Can a member change their own role or invite somebody with more rights than they have?", "applies_to": ["role", "permission", "member", "invitation"], "techniques": ["other_role_in", "ui_and_api"], "dimension": "security"},
+  {"key": "last_owner", "title": "An organization without an owner", "question": "Can the last owner leave or be removed?", "applies_to": ["member", "organization", "owner"], "techniques": ["last_item", "simultaneous_requests"], "dimension": "data_integrity"}],
+ "typical_rules": [
+  {"key": "isolation", "statement": "Members see only the data of their own organization.", "applies_to": ["organization", "workspace", "tenant", "team"]},
+  {"key": "invitation_once", "statement": "An invitation works once and stops working when it is withdrawn.", "applies_to": ["invitation", "invite"]},
+  {"key": "plan_limits", "statement": "The limits of a plan hold whichever way a record is created.", "applies_to": ["plan", "seat", "quota"]},
+  {"key": "owner", "statement": "Every organization keeps at least one owner.", "applies_to": ["organization", "workspace"]}]}

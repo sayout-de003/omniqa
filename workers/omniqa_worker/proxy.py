@@ -146,6 +146,14 @@ class FilteringProxy:
                 return
             await asyncio.sleep((1 - self._tokens) / rate)
 
+    def seconds_until(self, count: int) -> float | None:
+        """How long until `count` requests pass without a pause between them. None = never at this rate."""
+        rate = max(self.policy.requests_per_second, 0.1)
+        if count > max(rate, 1):
+            return None
+        ready = min(max(rate, 1), self._tokens + (time.monotonic() - self._refilled) * rate)
+        return max(count - ready, 0) / rate if count - ready > 1e-6 else 0
+
     async def _open(self, host: str, port: int):
         error: Exception | None = None
         for address in await self._pin(host, port):

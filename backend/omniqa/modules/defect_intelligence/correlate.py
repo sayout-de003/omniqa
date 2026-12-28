@@ -10,7 +10,7 @@ from omniqa_contracts.discovery import AnalysisBundle, RouteInfo, SourceRef, Sym
 from omniqa_contracts.enums import Confidence as C
 from omniqa_contracts.enums import EvidenceLevel as E
 
-from ..knowledge_graph.paths import area, match, segments
+from ..knowledge_graph.paths import area, match, normalize, segments
 
 _PY = re.compile(r'File "([^"]+)", line (\d+)(?:, in ([\w<>.]+))?')
 _JS = re.compile(r"(?:at (?:async )?([\w$.<>\[\] ]+?) \(|at |@)((?:https?://|/|\w:\\|[\w.-]+/)[^\s():]*(?::\d+/[^\s():]*)?):(\d+):\d+\)?")
@@ -164,6 +164,10 @@ def correlate(index: SourceIndex | None, *, failed_requests: Iterable[dict[str, 
     used = [(str(r.get("method") or "GET"), str(r.get("route") or "")) for r in requests]
     if not page_route or not _signs_in(page_route):  # signing in was only the way there
         used = [x for x in used if not _signs_in(x[1])]
+    # The way to the failing page is not a suspect either. What it loaded itself still is, and so is everything that was changed.
+    shown = [i for i, (method, path) in enumerate(used) if page_route and method == "GET" and normalize(path) == normalize(page_route)]
+    if shown:
+        used = [x for i, x in enumerate(used) if i >= shown[-1] or x[0] not in ("GET", "HEAD")]
     ranked = ([("GET", page_route)] if page_route else []) + sorted(used, key=lambda x: x[0] == "GET")
     for method, path in list(dict.fromkeys(ranked))[:20]:
         hit = index.route(method, path) if path else None

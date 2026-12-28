@@ -1,6 +1,7 @@
 import ipaddress
 import json
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -45,6 +46,7 @@ class Settings(BaseSettings):
     llm_base_url: str | None = None
     llm_model_reasoning: str = ""
     llm_model_small: str = ""
+    llm_vision: Literal["auto", "yes", "no"] = "auto"  # whether the models read pictures; auto = ask the provider
 
     github_app_id: str = ""
     github_app_slug: str = ""

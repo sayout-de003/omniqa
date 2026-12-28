@@ -1,0 +1,14 @@
+{"key": "banking", "name": "banking or payments application",
+ "strong": ["iban", "beneficiary", "account balance", "bank account", "money transfer", "standing order", "overdraft", "ledger", "debit", "credit card", "loan", "account number", "sort code", "withdrawal"],
+ "weak": ["transfer", "balance", "transaction", "deposit", "account", "statement", "currency", "payee", "card", "credit", "payment", "fee", "interest", "limit"],
+ "risks": [
+  {"key": "double_spend", "title": "Spending the same money twice", "question": "Can two transfers at the same moment take more than the balance?", "applies_to": ["transfer", "balance", "withdrawal", "payment"], "techniques": ["simultaneous_requests", "repeated_request"], "dimension": "data_integrity"},
+  {"key": "duplicate_transfer", "title": "One transfer booked twice", "question": "Does a retry after a lost answer book the transfer again?", "applies_to": ["transfer", "payment", "deposit"], "techniques": ["retry", "double_submit"], "dimension": "reliability"},
+  {"key": "negative_amount", "title": "Amounts that turn a transfer around", "question": "Are zero, negative and over-precise amounts refused everywhere?", "applies_to": ["transfer", "amount", "deposit", "withdrawal"], "techniques": ["boundary", "extreme_values"], "dimension": "business_logic"},
+  {"key": "foreign_account", "title": "Accounts of other customers", "question": "Can a customer use an account number that is not theirs as the source?", "applies_to": ["account", "transfer", "statement"], "techniques": ["ownership", "ui_and_api"], "dimension": "security"},
+  {"key": "rounding", "title": "Lost or created cents", "question": "Do fees, interest and conversions add up to the cent?", "applies_to": ["fee", "interest", "currency", "balance"], "techniques": ["calculation"], "dimension": "data_integrity"}],
+ "typical_rules": [
+  {"key": "conservation", "statement": "What a transfer takes from one account arrives on the other, apart from fees that are shown.", "applies_to": ["transfer"]},
+  {"key": "covered", "statement": "A transfer cannot exceed the available balance and its agreed overdraft.", "applies_to": ["transfer", "withdrawal"]},
+  {"key": "positive", "statement": "The amount of a transfer is larger than zero.", "applies_to": ["transfer", "deposit"]},
+  {"key": "immutable", "statement": "A booked transaction is never changed, only corrected by another one.", "applies_to": ["transaction", "ledger"]}]}

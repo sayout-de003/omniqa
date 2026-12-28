@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Projects{% endblock %}
+{% block main %}
+<h1>Projects</h1>
+<p>{{ used }} of {{ limit }} active projects in the {{ user.plan }} plan</p>
+{% if user.role != "member" %}<p><a class="button" href="/projects/new">New project</a></p>{% endif %}
+{% if rows %}
+<div class="scroll" tabindex="0" role="region" aria-label="Project list">
+<table>
+  <thead><tr><th>Project</th><th>Status</th><th>Tasks done</th>{% if user.role != "member" %}<th>Actions</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for p in rows %}<tr><td><a href="/projects/{{ p.id }}">{{ p.name }}</a></td>
+    <td>{{ "active" if p.status == "active" else "inactive" }}</td><td>{{ p.done }} of {{ p.tasks }}</td>
+    {% if user.role != "member" %}<td>
+      {% if p.status == "active" %}<form method="post" action="/projects/{{ p.id }}/archive" data-confirm="Deactivate {{ p.name }}? You can restore it later."><button class="plain" aria-label="Deactivate {{ p.name }}">Deactivate</button></form>
+      {% else %}<form method="post" action="/projects/{{ p.id }}/restore"><button class="plain" aria-label="Restore {{ p.name }}">Restore</button></form>{% endif %}</td>{% endif %}</tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}<p>No projects yet.</p>{% endif %}
+{% endblock %}

@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Orders{% endblock %}
+{% block main %}
+<h1>{{ "Your orders" if user.role == "customer" else "Orders" }}</h1>
+{% if rows %}
+<div class="scroll" tabindex="0" role="region" aria-label="Order list">
+<table>
+  <thead><tr><th>Order</th><th>Customer</th><th>Date</th><th class="number">Total</th><th>Status</th></tr></thead>
+  <tbody>
+  {% for o in rows %}<tr><td><a href="/orders/{{ o.id }}">Order {{ o.id }}</a></td><td>{{ o.customer }}</td><td>{{ o.created_at[:10] }}</td><td class="number">{{ o.total_cents | money }}</td><td>{{ o.status }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}<p>No orders yet. <a href="/products">Browse products</a></p>{% endif %}
+{% endblock %}

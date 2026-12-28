@@ -1,8 +1,21 @@
 """API scenarios without a browser."""
 
-from omniqa_contracts.scenario import Assertion, Extract, HttpRequest, Login, Navigate, WaitFor
+from omniqa_contracts.scenario import (
+    Assertion,
+    Conditions,
+    Extract,
+    Fault,
+    HttpRequest,
+    Login,
+    Navigate,
+    Together,
+    UseSession,
+    WaitFor,
+)
 
 from .common import route_of
+from .errors import TestDefect
+from .http_client import Auth
 from .runtime import JobContext
 from .scenario_runner import ScenarioRunner, Verdict, regex_found, unsupported_check, unsupported_step
 
@@ -10,18 +23,41 @@ from .scenario_runner import ScenarioRunner, Verdict, regex_found, unsupported_c
 class ApiRunner(ScenarioRunner):
     def perform(self, action) -> None:
         if isinstance(action, HttpRequest):
-            self.responses = self.send_as(action, action.auth_role or self.role)
+            self.responses = self._send(action, action.auth_role or self.role)
+        elif isinstance(action, Together):
+            self.responses = self.send_group(action, lambda r: r.auth_role or self.role, self._identity)
         elif isinstance(action, Navigate):
-            self.responses = self.send_as(HttpRequest(method="GET", url=action.url), self.role)
+            self.responses = self._send(HttpRequest(method="GET", url=action.url), self.role)
         elif isinstance(action, Login):
             self.login.auth(action.role)
             self.role = action.role
+            self.guest = Auth() if self.guest is not None else None
         elif isinstance(action, Extract):
+            if action.source == "number" and action.expression:
+                raise TestDefect("The API engine cannot look for a CSS selector. Read the number with the source json, or leave the "
+                                 "expression empty for the first number in the answer")
             self.extract(action, self.responses[-1].body if self.responses else None)
         elif isinstance(action, WaitFor) and action.milliseconds is not None:
             self.ctx._cancel.wait(action.milliseconds / 1000)
+        elif isinstance(action, Conditions | Fault):
+            raise TestDefect(f"The step {action.action!r} changes the connection of a browser, so it works only in browser scenarios")
         else:
             raise unsupported_step(action.action, "API")
+
+    def open_session(self, a: UseSession, origin: dict) -> None:
+        if a.same_user_tab:
+            raise TestDefect("A second tab works only in browser scenarios. Without same_user_tab the session is a visitor of its own")
+        if a.role:
+            self.login.auth(a.role)
+            self.role = a.role
+
+    def _identity(self, role: str | None) -> Auth:
+        return self.login.auth(role) if role else self.guest if self.guest is not None else Auth()
+
+    def _send(self, action: HttpRequest, role: str | None):
+        if role is None and self.guest is not None:
+            return self.http.send(action, self.guest)
+        return self.send_as(action, role)
 
     def check(self, a: Assertion) -> Verdict:
         if (verdict := self.check_http(a)) is not None:

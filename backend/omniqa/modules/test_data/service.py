@@ -21,6 +21,7 @@ from omniqa_contracts.scenario import (
     SetChecked,
     Step,
     Upload,
+    http_requests,
 )
 from sqlalchemy import Text, cast, select
 from sqlalchemy.orm import Session
@@ -144,7 +145,7 @@ def _find(steps: list[Step], block: list[Step]) -> int | None:
 
 def _writes(steps: list[Step]) -> bool:
     return any(isinstance(s.do, Fill | Select | SetChecked | Upload) or
-               isinstance(s.do, HttpRequest) and s.do.method not in ("GET", "HEAD", "OPTIONS") for s in steps)
+               any(r.method not in ("GET", "HEAD", "OPTIONS") for r in http_requests(s.do)) for s in steps)
 
 
 def with_steps(spec: ScenarioSpec, kind: str, block: list[Step], earlier: list[list[Step]]) -> tuple[ScenarioSpec, bool]:

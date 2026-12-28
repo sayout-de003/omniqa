@@ -105,6 +105,15 @@ def test_signing_in_is_setup_and_the_failing_page_comes_first():
     assert correlate(SourceIndex(a), requests=used, page_route="/login").locations[0].ref.path == "shop/auth.py"
 
 
+def test_pages_on_the_way_are_no_suspects():
+    a = analysis()
+    ref = a.routes[0].ref
+    a.routes += [RouteInfo(kind="backend", method="GET", path=p, ref=ref.model_copy(update={"path": f"shop{p}.py"})) for p in ("/home", "/stats")]
+    used = [{"method": "GET", "route": r} for r in ("/home", "/admin/users", "/stats")]
+    paths = [x.ref.path for x in correlate(SourceIndex(a), requests=used, page_route="/admin/users").locations]
+    assert "shop/home.py" not in paths and paths[0] == "shop/admin.py" and "shop/stats.py" in paths
+
+
 def test_a_script_error_is_one_finding_whether_seen_or_tested():
     o = Observation(kind="js_exception", key="js_exception:/p:1", title="JavaScript error", detail="stack", severity="medium",
                     data={"message": "TypeError: x is null"})

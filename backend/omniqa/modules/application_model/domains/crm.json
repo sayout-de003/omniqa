@@ -1,0 +1,13 @@
+{"key": "crm", "name": "customer relationship system",
+ "strong": ["lead", "opportunity", "sales pipeline", "deal stage", "contact owner", "lead source", "prospect", "sales rep", "win rate", "follow up", "convert lead"],
+ "weak": ["contact", "deal", "company", "pipeline", "campaign", "quote", "activity", "note", "owner", "territory", "customer", "segment", "account"],
+ "risks": [
+  {"key": "duplicates", "title": "One customer several times", "question": "Are duplicates noticed when contacts are created, imported or merged?", "applies_to": ["contact", "lead", "company", "import"], "techniques": ["repeated_request", "double_submit"], "dimension": "data_integrity"},
+  {"key": "lost_merge", "title": "History lost in a merge or conversion", "question": "Do notes, activities and deals survive when a lead is converted or contacts are merged?", "applies_to": ["lead", "merge", "convert", "contact"], "techniques": ["state_transition", "inverse_operation"], "dimension": "data_integrity"},
+  {"key": "lost_update", "title": "Overwriting a colleague", "question": "What happens when two people edit one contact at the same time?", "applies_to": ["contact", "deal", "company", "opportunity"], "techniques": ["lost_update", "stale_tab"], "dimension": "data_integrity"},
+  {"key": "visibility", "title": "Records of other teams", "question": "Do search, export and reports respect who may see a record?", "applies_to": ["contact", "deal", "export", "report", "search"], "techniques": ["ownership", "other_role_in"], "dimension": "security"},
+  {"key": "forecast", "title": "Totals that do not match the list", "question": "Do pipeline totals equal the sum of the deals that are shown?", "applies_to": ["pipeline", "deal", "forecast", "opportunity"], "techniques": ["calculation"], "dimension": "business_logic"}],
+ "typical_rules": [
+  {"key": "one_stage", "statement": "A deal is in exactly one stage at a time.", "applies_to": ["deal", "opportunity"]},
+  {"key": "convert_once", "statement": "A lead can be converted only once.", "applies_to": ["lead"]},
+  {"key": "closed", "statement": "A closed deal does not count as open in totals.", "applies_to": ["deal", "opportunity", "pipeline"]}]}

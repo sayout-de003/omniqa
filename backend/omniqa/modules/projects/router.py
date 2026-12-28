@@ -239,7 +239,9 @@ def project_overview(project_id: str, ctx: Annotated[Ctx, Depends(require("proje
     def counts(column, *where) -> dict[str, int]:
         return {k: n for k, n in db.execute(select(column, func.count()).where(*where).group_by(column))}
 
-    is_open = (Finding.project_id == project.id, Finding.status.in_(["open", "triaged"]))
+    from ..defect_intelligence.counting import counted
+
+    is_open = (Finding.project_id == project.id, Finding.status.in_(["open", "triaged"]), counted())
     covered = select(Scenario.feature_id).where(
         Scenario.project_id == project.id, Scenario.feature_id.is_not(None),
         Scenario.state.not_in(["archived", "disabled"]))

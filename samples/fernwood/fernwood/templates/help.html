@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Help{% endblock %}
+{% block main %}
+<h1>How ordering works</h1>
+<h2>Prices and shipping</h2>
+<ul>
+  <li>All prices are in euros and include tax. An order keeps the prices of the day it was placed.</li>
+  <li>Shipping costs €4.90. It is free when the items cost €50.00 or more after the discount.</li>
+  <li>You can order 1 to 20 pieces of a product, as long as they are in stock.</li>
+</ul>
+<h2>Coupons</h2>
+<ul>
+  <li>One coupon per order, and each customer can use a coupon once.</li>
+  <li>WELCOME10 takes 10% off. GIFT15 takes €15.00 off when the items cost at least €60.00.</li>
+  <li>When the cart no longer meets the conditions, the discount is taken off again.</li>
+</ul>
+<h2>Orders</h2>
+<ul>
+  <li>An order moves from paid to packed, shipped and delivered. It never moves back.</li>
+  <li>You can cancel until the order is shipped. We refund the payment and put the items back in stock.</li>
+  <li>After delivery, support can refund a part or all of the amount you paid, never more than that. A partly refunded
+    order stays delivered.</li>
+  <li>Discontinued products leave the catalogue and all carts, and stay visible in past orders.</li>
+</ul>
+<h2>Payment</h2>
+<p>This shop uses a demonstration payment provider: any 16 digit card number works, and numbers that end in 0002 are
+  declined. A declined payment costs nothing and your cart stays as it is.</p>
+{% endblock %}

@@ -1,0 +1,37 @@
+# Provisional gates for the applications with a corrected twin. Chosen before any result existed, like gate.yaml.
+#
+# How they were chosen:
+# - Measures that gate.yaml has as well start from the same number. Recall starts 10 points lower, because most of these
+#   defects need an understanding of the business or several people at once.
+# - Coverage starts at a quarter to two fifths: a first run that reaches less has not tested the business of the application.
+# - The twin may have a handful of doubtful claims and almost no firm one. A claim of something that is fixed is worse than
+#   any other false alarm, so there is room for one only.
+# - UX validity and severity are reported and not gated: a sound UX remark may be missing in the manifest.
+# Raise the limits as results improve; never lower one to make a build pass.
+black_box:
+  features.ratio: {min: 0.6}
+  features_exercised.ratio: {min: 0.5}
+  defects.detected_ratio: {min: 0.2}
+  claims.precision: {min: 0.5}
+  improvements.hidden: {max: 3}
+  scenarios.ratio: {min: 0.9}
+  self_reproduction.ratio: {min: 0.5}
+  coverage.rules.ratio: {min: 0.25}
+  coverage.transitions.ratio: {min: 0.3}
+  coverage.workflows.ratio: {min: 0.25}
+white_box:
+  features.ratio: {min: 0.7}
+  features_exercised.ratio: {min: 0.5}
+  defects.detected_ratio: {min: 0.3}
+  claims.precision: {min: 0.5}
+  improvements.hidden: {max: 3}
+  source_references.ratio: {min: 0.4}
+  scenarios.ratio: {min: 0.9}
+  self_reproduction.ratio: {min: 0.5}
+  coverage.rules.ratio: {min: 0.4}
+  coverage.transitions.ratio: {min: 0.4}
+  coverage.workflows.ratio: {min: 0.3}
+twin:
+  false_alarms.count: {max: 8}
+  false_alarms.firm: {max: 2}
+  false_alarms.of_fixed_defects: {max: 1}

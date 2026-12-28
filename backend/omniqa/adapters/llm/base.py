@@ -1,5 +1,9 @@
-"""Model providers. One operation: system + user text in, JSON matching a schema out."""
+"""Model providers. One operation: system and user text, with pictures if the model reads them, in; JSON that matches
+a schema out."""
 
+import io
+import warnings
+from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
@@ -25,11 +29,57 @@ class LLMReply:
     output_tokens: int = 0
 
 
+# Anthropic scales a longer edge down to 1568 px on its standard tier, so more only costs time. Amazon Bedrock takes 5 MB
+# of base64 per picture, the lowest limit of the documented platforms; that is 3.75 MB of bytes.
+MAX_IMAGE_EDGE = 1568
+MAX_IMAGE_BYTES = 3_750_000
+
+
+@dataclass(frozen=True)
+class LLMImage:
+    """Made by `prepare_image` only, so that every picture is within the limits and carries no metadata."""
+
+    data: bytes
+    media_type: str
+    label: str  # how the text of the request refers to it
+    width: int
+    height: int
+
+    @property
+    def tokens(self) -> int:
+        """Anthropic's published formula. An estimate, for servers that do not report what they used."""
+        return -(-self.width // 28) * -(-self.height // 28)
+
+
+def prepare_image(data: bytes, label: str) -> LLMImage | None:
+    """Scaled and encoded again. None when it is not a picture that can be read."""
+    from PIL import Image
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data), formats=("PNG", "JPEG", "WEBP")) as opened:
+                im = opened.convert("RGB")
+        im.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE))
+        for kind, options in (("PNG", {"optimize": True}), ("JPEG", {"quality": 85}), ("JPEG", {"quality": 60})):
+            out = io.BytesIO()
+            im.save(out, kind, **options)
+            if out.tell() <= MAX_IMAGE_BYTES:
+                return LLMImage(out.getvalue(), f"image/{kind.lower()}", label, im.width, im.height)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+        pass
+    return None
+
+
 class LLMProvider(Protocol):
     name: str
 
     def complete(self, *, model_class: str, system: str, user: str, schema: dict[str, Any],
-                 max_output_tokens: int, timeout: float) -> LLMReply: ...
+                 max_output_tokens: int, timeout: float, images: Sequence[LLMImage] = ()) -> LLMReply: ...
+
+    def accepts_images(self, model_class: str) -> bool:
+        """False when the model cannot read pictures and also when nobody can say."""
+        ...
 
 
 _DROP = {"title", "default", "examples", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
@@ -67,7 +117,8 @@ def get_provider() -> LLMProvider | None:
         from .anthropic_provider import DEFAULT_MODEL, AnthropicProvider
 
         main = s.llm_model_reasoning or DEFAULT_MODEL
-        return AnthropicProvider(s.llm_api_key.get_secret_value() or None, s.llm_base_url, main, s.llm_model_small or main)
+        return AnthropicProvider(s.llm_api_key.get_secret_value() or None, s.llm_base_url, main, s.llm_model_small or main,
+                                 vision=s.llm_vision)
     if kind in ("openai_compatible", "ollama"):
         from .openai_compatible import OpenAICompatibleProvider
 
@@ -75,5 +126,5 @@ def get_provider() -> LLMProvider | None:
         if not base or not s.llm_model_reasoning:
             raise RuntimeError(f"{kind} needs OMNIQA_LLM_MODEL_REASONING" + ("" if base else " and OMNIQA_LLM_BASE_URL"))
         return OpenAICompatibleProvider(kind, base, s.llm_api_key.get_secret_value(), s.llm_model_reasoning,
-                                        s.llm_model_small or s.llm_model_reasoning)
+                                        s.llm_model_small or s.llm_model_reasoning, vision=s.llm_vision)
     raise RuntimeError(f"Unknown OMNIQA_LLM_PROVIDER {kind!r}")

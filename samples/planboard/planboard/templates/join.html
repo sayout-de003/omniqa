@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% import "macros.html" as f %}
+{% block title %}Join {{ invitation.workspace }}{% endblock %}
+{% block main %}
+<h1>Join {{ invitation.workspace }}</h1>
+<p>{{ invitation.email }} is invited as {{ invitation.role }}.</p>
+<form method="post" class="card">
+  <label for="name">Your name</label>
+  <input id="name" name="name" autocomplete="name" maxlength="100" value="{{ form.name }}" required {{ f.invalid(errors, "name") }}>
+  {{ f.error(errors, "name") }}
+  <label for="password">Password (at least 10 characters)</label>
+  <input id="password" name="password" type="password" autocomplete="new-password" minlength="10" required {{ f.invalid(errors, "password") }}>
+  {{ f.error(errors, "password") }}
+  <button>Create account</button>
+</form>
+{% endblock %}

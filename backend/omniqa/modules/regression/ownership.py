@@ -9,7 +9,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from omniqa_contracts.scenario import HttpRequest, Navigate, ScenarioSpec
+from omniqa_contracts.scenario import Navigate, ScenarioSpec, http_requests
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -131,7 +131,7 @@ def resolve(db: Session, project_id: str, scenario_ids: list[str]) -> dict[str, 
             out[id_] = Owner([email], "scenario")
             continue
         spec = ScenarioSpec.model_validate(raw)
-        urls = {s.do.url for s in spec.steps if isinstance(s.do, Navigate | HttpRequest)}
+        urls = {x.url for s in spec.steps for x in ([s.do] if isinstance(s.do, Navigate) else http_requests(s.do))}
         keys = {key, spec.feature_key} - {None}
         out[id_] = owner_of(Subject(path=files.get(key, set()), feature=keys, route={normalize(u) for u in urls}), rules)
     return out

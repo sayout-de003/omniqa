@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block main %}
+<h1>Welcome, {{ user.name }}</h1>
+<dl>
+  <dt>Balance</dt><dd>{{ user.balance_cents | money }}</dd>
+  <dt>Upcoming bookings</dt><dd>{{ rows | length }}</dd>
+</dl>
+<p><a class="button" href="/rooms">Book a room</a></p>
+<h2>Upcoming bookings</h2>
+{% if rows %}<ul>{% for b in rows %}<li><a href="/bookings/{{ b.id }}">{{ b.room }}</a>, {{ b.day | day }}, {{ b.start_hour }}:00 to {{ b.start_hour + b.hours }}:00</li>{% endfor %}</ul>
+{% else %}<p>Nothing is booked.</p>{% endif %}
+{% endblock %}

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Booking {{ b.id }}{% endblock %}
+{% block main %}
+<h1>Booking {{ b.id }}</h1>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<dl>
+  <dt>Room</dt><dd>{{ b.room }}</dd>
+  <dt>Member</dt><dd>{{ b.member }}</dd>
+  <dt>Day</dt><dd>{{ b.day }}</dd>
+  <dt>Time</dt><dd>{{ b.start_hour }}:00 to {{ b.start_hour + b.hours }}:00</dd>
+  <dt>Price</dt><dd>{{ b.price_cents | money }}</dd>
+  <dt>Status</dt><dd>{{ b.status | status }}</dd>
+</dl>
+{% if extras %}<h2>Extras</h2><ul>{% for e in extras %}<li>{{ e.text }}, {{ (0 - e.amount_cents) | money }}</li>{% endfor %}</ul>{% endif %}
+<div class="row">
+{% if can_cancel %}<form method="post" action="/bookings/{{ b.id }}/cancel" data-confirm="Cancel this booking? You get {{ refund | money }} back."><button class="danger">Cancel booking</button></form>{% endif %}
+{% if user.role != "member" and b.status == "confirmed" %}<form method="post" action="/bookings/{{ b.id }}/check-in"><button>Check in</button></form>{% endif %}
+{% if user.role != "member" and b.status == "checked_in" %}<form method="post" action="/bookings/{{ b.id }}/complete"><button>Complete</button></form>{% endif %}
+</div>
+{% if user.role != "member" and b.status in ("confirmed", "checked_in") %}
+<h2>Add an extra</h2>
+<form method="post" action="/bookings/{{ b.id }}/extras" class="card">
+  <input type="hidden" name="key" value="{{ key }}">
+  <label for="text">What was used</label>
+  <input id="text" name="text" maxlength="100" required>
+  <label for="amount">Amount in euros</label>
+  <input id="amount" name="amount" inputmode="decimal" required>
+  <button>Add extra</button>
+</form>
+{% endif %}
+<p><a href="/bookings">Back to bookings</a></p>
+{% endblock %}

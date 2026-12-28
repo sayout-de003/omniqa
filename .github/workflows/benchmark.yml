@@ -2,14 +2,28 @@ name: Benchmark
 on:
   workflow_dispatch:
     inputs:
+      application:
+        description: "Application. One job for each application and mode, all at the same time"
+        type: choice
+        options: [all, buggyshop, fernwood, planboard, harbour]
+        default: all
+      mode:
+        description: "black_box and white_box take two runs, twin takes one. all uses the most CI minutes"
+        type: choice
+        options: [white_box, black_box, twin, all]
+        default: white_box
       minutes: {description: "Time limit of one run, in minutes", default: "30"}
   # Turn on once a manual run passes end to end:
   # schedule:
   #   - cron: "17 2 * * *"
 concurrency:
   group: benchmark-${{ github.ref }}
+env:
+  APPLICATIONS: ${{ (inputs.application || 'all') == 'all' && '["buggyshop","fernwood","planboard","harbour"]' || format('["{0}"]', inputs.application) }}
+  MODES: ${{ (inputs.mode || 'all') == 'all' && '["black_box","white_box","twin"]' || format('["{0}"]', inputs.mode) }}
 permissions:
   contents: read
+  actions: read # the total job downloads the results
 
 jobs:
   sample-app:
@@ -24,11 +38,15 @@ jobs:
 
   benchmark:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.mode == 'twin' && 50 || 90 }}
     strategy:
       fail-fast: false
       matrix:
-        mode: [black_box, white_box]
+        # The same lists as in `env`, which a matrix cannot read.
+        application: ${{ fromJSON((inputs.application || 'all') == 'all' && '["buggyshop","fernwood","planboard","harbour"]' || format('["{0}"]', inputs.application)) }}
+        mode: ${{ fromJSON((inputs.mode || 'all') == 'all' && '["black_box","white_box","twin"]' || format('["{0}"]', inputs.mode)) }}
+        exclude:
+          - {application: buggyshop, mode: twin} # has no corrected twin
     services:
       postgres:
         image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
@@ -55,15 +73,34 @@ jobs:
           OMNIQA_WORKER_CHROMIUM_SANDBOX: "false"
           MINUTES: ${{ inputs.minutes || '30' }}
         run: |
-          python tests/acceptance/benchmark.py --mode ${{ matrix.mode }} --minutes "$MINUTES"
+          python tests/acceptance/benchmark.py --application ${{ matrix.application }} --mode ${{ matrix.mode }} --minutes "$MINUTES"
       - name: Publish the result
         if: always()
         run: |
-          cat benchmark-results/${{ matrix.mode }}/result.md >> "$GITHUB_STEP_SUMMARY" || echo "No result was produced." >> "$GITHUB_STEP_SUMMARY"
-          docker logs temporal > benchmark-results/${{ matrix.mode }}/temporal.log 2>&1 || true
+          cat benchmark-results/${{ matrix.application }}-${{ matrix.mode }}/result.md >> "$GITHUB_STEP_SUMMARY" || echo "No result was produced." >> "$GITHUB_STEP_SUMMARY"
+          docker logs temporal > benchmark-results/${{ matrix.application }}-${{ matrix.mode }}/temporal.log 2>&1 || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: benchmark-${{ matrix.mode }}
+          name: benchmark-${{ matrix.application }}-${{ matrix.mode }}
           path: benchmark-results/
+          retention-days: 30
+
+  total:
+    needs: benchmark
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Collect the results of all jobs
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: gh run download ${{ github.run_id }} --pattern 'benchmark-*' --dir benchmark-results || mkdir -p benchmark-results
+      - run: |
+          python3 tests/acceptance/summarize.py benchmark-results --applications "$APPLICATIONS" --modes "$MODES"
+          cat benchmark-results/total.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-total
+          path: benchmark-results/total.*
           retention-days: 30

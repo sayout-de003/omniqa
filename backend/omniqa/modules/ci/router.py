@@ -32,6 +32,8 @@ class GatePolicy(BaseModel):
     require_complete_run: bool = False
     max_open_high_findings: int | None = Field(None, ge=0)
     min_feature_coverage_percent: float | None = Field(None, ge=0, le=100)
+    require_readiness: bool = Field(False, description="Every rule of the project's readiness policy has to pass. Unknown is not a pass")
+    min_quality_index: float | None = Field(None, ge=0, le=100, description="A run without an index does not pass")
     environment_id: str | None = None
     triggers: Triggers = Triggers()
 

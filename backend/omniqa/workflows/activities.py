@@ -24,7 +24,7 @@ from omniqa_contracts.protocol import (
     MobileDiscoverInput,
     MobileScenarioInput,
 )
-from omniqa_contracts.scenario import HttpRequest, ScenarioSpec, Target
+from omniqa_contracts.scenario import ScenarioSpec, Target, http_requests
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from temporalio import activity
@@ -45,6 +45,7 @@ OPERATION = {"browser": Operation.BROWSER_EXECUTE_SCENARIO, "api": Operation.API
              "ios": Operation.MOBILE_EXECUTE_SCENARIO}
 DEFAULT_PARALLEL = 4
 AUDIT_URLS = 12
+MAX_STATEFUL = 10  # scenarios that the stateful tests may add to one run
 
 
 def _errors(fn: Callable) -> Callable:
@@ -204,16 +205,22 @@ def plan(org_id: str, run_id: str, generate: bool) -> list[str]:
         return chosen
 
 
+def _roles_of(spec: ScenarioSpec) -> set[str | None]:
+    """Of every step that signs in, also inside `together`."""
+    steps = [s.do for s in [*spec.steps, *spec.cleanup]]
+    return {spec.user_role} | {getattr(d, "role", None) for d in steps} | {r.auth_role for d in steps for r in http_requests(d)}
+
+
 def _policy_block(spec: ScenarioSpec, env: m.Environment, project: m.Project, run: m.TestRun) -> str | None:
     """Checked here and again by the worker. The declared flags are not trusted on their own."""
-    methods = {s.do.method for s in [*spec.steps, *spec.cleanup] if isinstance(s.do, HttpRequest)}
+    methods = {r.method for s in [*spec.steps, *spec.cleanup] for r in http_requests(s.do)}
     mutates = spec.mutates_state or spec.destructive or bool(methods - {"GET", "HEAD", "OPTIONS"})
     destructive_ok, _ = jobs.effective_permissions(env, run)
     if mutates and project.autonomy == "observe":
         return "This project is in Observe mode, which does not change application data."
     if (spec.destructive or "DELETE" in methods) and not destructive_ok:
         return "It may delete data. Allow destructive tests for this environment or approve them for the run."
-    needs = {spec.user_role} | {getattr(s.do, k, None) for s in [*spec.steps, *spec.cleanup] for k in ("role", "auth_role")}
+    needs = _roles_of(spec)
     if run.config.get("untrusted") and needs - {None, "guest"}:
         return "It needs a test account. Runs for pull requests from forks do not get any."
     if spec.adapter == "desktop" and not env.agent_id:
@@ -255,6 +262,10 @@ def enqueue_scenarios(org_id: str, run_id: str, version_ids: list[str], purpose:
             _check_budget(db, run)
         except LimitExceeded as e:
             out["stopped"] = f"Stopped starting scenarios: {e.message}"
+        from ..modules.missions.service import is_stopped
+
+        if purpose == "test" and is_stopped(db, run):
+            out["stopped"] = "The mission was stopped before all of its scenarios had run."
         from ..modules.defect_intelligence import compatibility
         from ..modules.scenarios.api_auth import api_auth
         from ..modules.test_data.service import bind
@@ -277,8 +288,7 @@ def enqueue_scenarios(org_id: str, run_id: str, version_ids: list[str], purpose:
             if reason:
                 _block(ex, reason)
                 continue
-            steps = [s.do for s in [*spec.steps, *spec.cleanup]]
-            roles = {spec.user_role} | {getattr(d, "role", None) for d in steps} | {getattr(d, "auth_role", None) for d in steps}
+            roles = _roles_of(spec)
             given = ExecuteScenarioInput(base_url=env.base_url, api_auth=sign_in, scenario=spec, scenario_execution_id=ex.id,
                                          browser=compatibility.browser_of(purpose),
                                          record_video=bool(run.config.get("record_video")))
@@ -315,6 +325,103 @@ def skip_scenarios(org_id: str, run_id: str, version_ids: list[str], purpose: st
             ex, new = _execution(db, run, db.get_one(m.ScenarioVersion, id_), purpose)
             if new:
                 _block(ex, reason)
+
+
+# ---------------------------------------------------------------- quality intelligence
+# The workflow treats a failure of one of these as a problem of the run. The results of the ordinary steps stay.
+@activity.defn
+@_errors
+def refresh_model(org_id: str, run_id: str) -> None:
+    from ..modules.application_model.service import refresh
+
+    with tenant_session(org_id) as db:
+        refresh(db, run_id)
+
+
+@activity.defn
+@_errors
+def plan_stateful(org_id: str, run_id: str) -> str | None:
+    """The id of a job that looks for sequences of API calls that break a rule. None = nothing to test that way."""
+    from ..modules.test_design.service import plan_stateful as plan_
+
+    with tenant_session(org_id) as db:
+        _check_budget(db, _run(db, run_id))
+        return plan_(db, run_id)
+
+
+@activity.defn
+@_errors
+def ingest_stateful(org_id: str, run_id: str, job_id: str) -> list[str]:
+    from ..modules.test_design.service import ingest_stateful as ingest
+
+    with tenant_session(org_id) as db:
+        found = ingest(db, run_id, job_id)
+        run = _run(db, run_id)
+        chosen = found[:MAX_STATEFUL]
+        run.summary = {**run.summary, "stateful": {"found": len(found), "run": len(chosen)}}
+        if len(found) > len(chosen):
+            runs.emit(db, run_id, "run.planned", f"Stateful tests found {len(found)} suspicious sequences. The first {len(chosen)} are "
+                      "tested in this run, the others stay in the list of scenarios.", run.summary["stateful"])
+        return chosen
+
+
+@activity.defn
+@_errors
+def review_ux(org_id: str, run_id: str) -> None:
+    from ..modules.ux.service import review_run
+
+    with tenant_session(org_id) as db:
+        review_run(db, run_id)
+
+
+@activity.defn
+@_errors
+def record_rules(org_id: str, run_id: str) -> None:
+    from ..modules.business_rules.service import record_results
+
+    with tenant_session(org_id) as db:
+        record_results(db, run_id)
+
+
+# ---------------------------------------------------------------- missions
+@activity.defn
+@_errors
+def mission_needs_discovery(org_id: str, run_id: str) -> bool:
+    from ..modules.missions.service import needs_discovery
+
+    with tenant_session(org_id) as db:
+        needed, reason = needs_discovery(db, run_id)
+        runs.emit(db, run_id, "mission.started", reason, {"discovery": needed})
+        return needed
+
+
+@activity.defn
+@_errors
+def next_round(org_id: str, run_id: str, number: int) -> list[str]:
+    from ..modules.missions import service as missions
+
+    with tenant_session(org_id) as db:
+        return missions.next_round(db, run_id, number)
+
+
+@activity.defn
+@_errors
+def finish_round(org_id: str, run_id: str, number: int) -> None:
+    from ..modules.missions import service as missions
+
+    with tenant_session(org_id) as db:
+        missions.finish_round(db, run_id, number)
+
+
+@activity.defn
+@_errors
+def finish_rounds(org_id: str, run_id: str, last: int) -> None:
+    """After reproduction and investigation: only now can an idea be refuted."""
+    from ..modules.missions import service as missions
+
+    with tenant_session(org_id) as db:
+        for number in range(1, last + 1):
+            missions.finish_round(db, run_id, number, measure=number == last)
 
 
 def latest_discovery(db: Session, run: m.TestRun) -> DiscoveryBundle | None:
@@ -369,7 +476,8 @@ def _page_audits(db: Session, run: m.TestRun) -> list[str]:
         urls = urls[:AUDIT_URLS]
         if not urls:
             continue
-        options = {"checks": checks} if checks else {}
+        default = AuditInput.model_fields["checks"].default + (["ux"] if run.kind == "full" else [])
+        options = {"checks": checks or default}
         visual = run.config.get("visual") or {}
         options |= {"components": visual.get("components", []), "color_schemes": visual.get("themes", ["light"]),
                     "reduced_motion": visual.get("reduced_motion", False), "dialog_openers": _dialog_openers(bundle, role)}
@@ -464,6 +572,9 @@ def finalize_run(org_id: str, run_id: str, outcome: str, problems: list[str]) ->
         db.flush()
         run.summary = {**run.summary, **summarize(db, run), "problems": problems}
         counts = run.summary["executions"]
+        if outcome != "cancelled" and run.kind != "discovery" and (problem := _assess(db, run)):
+            problems = [*problems, problem]
+            run.summary = {**run.summary, "problems": problems}
         evaluated = checks.finished(run) if run.kind == "checks" else counts["evaluated"]
         if outcome == "cancelled":
             status, detail = RunStatus.CANCELLED, problems[0] if problems else "Cancelled."
@@ -473,7 +584,7 @@ def finalize_run(org_id: str, run_id: str, outcome: str, problems: list[str]) ->
             status = RunStatus.PARTIAL
             detail = problems[0] if problems else f"{counts['not_evaluated']} scenarios could not be evaluated."
         elif run.kind != "discovery" and not evaluated:
-            status, detail = RunStatus.PARTIAL, "No scenario was executed."
+            status, detail = RunStatus.PARTIAL, _nothing_ran(db, run)
         else:
             status, detail = RunStatus.COMPLETED, ""
         run.gate = evaluate_gate(db, run, status)
@@ -492,6 +603,24 @@ def finalize_run(org_id: str, run_id: str, outcome: str, problems: list[str]) ->
                    url=run_url(run), data={"run_id": run_id, "project_id": run.project_id, "status": status})
         runs.set_status(db, run, status, detail)
         return status
+
+
+def _assess(db: Session, run: m.TestRun) -> str | None:
+    """The quality assessment, or the reason why there is none. A fault in it must not cost the run its results."""
+    from ..modules.quality.service import assess
+
+    try:
+        with db.begin_nested():
+            assess(db, run.id)
+    except Exception as e:
+        log.exception("quality_assessment_failed", run_id=run.id)
+        return f"The quality assessment failed: {e.message if isinstance(e, AppError) else type(e).__name__}"
+    return None
+
+
+def _nothing_ran(db: Session, run: m.TestRun) -> str:
+    reason = db.scalar(select(m.Mission.stop_reason).where(m.Mission.run_id == run.id)) if run.kind == "mission" else ""
+    return f"No scenario was executed. {reason or ''}".strip()
 
 
 def run_url(run: m.TestRun) -> str:
@@ -620,7 +749,8 @@ def check_payments() -> int:
 
 
 ALL = [begin_run, set_phase, job_states, job_error, enqueue_phase, ingest_phase, plan, enqueue_scenarios, compatibility_scenarios, skip_scenarios,
-       enqueue_audits, enqueue_load_test, ingest_audits, reproduction_targets, investigate, finalize_run, announce_run,
+       refresh_model, plan_stateful, ingest_stateful, review_ux, record_rules, mission_needs_discovery, next_round, finish_round,
+       finish_rounds, enqueue_audits, enqueue_load_test, ingest_audits, reproduction_targets, investigate, finalize_run, announce_run,
        start_scheduled_run, start_waiting_runs, revive_lost_runs, reap_orphan_jobs, deliver_notifications, purge_evidence,
        sync_issues, send_weekly_summaries, send_reminders, purge_notifications,
        purge_deleted_organizations, generate_invoices, check_payments]

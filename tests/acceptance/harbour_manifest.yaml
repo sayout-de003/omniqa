@@ -1,0 +1,216 @@
+# HIDDEN GROUND TRUTH for samples/harbour. Do not open this file if you work on the engine.
+# The fields are explained in buggyshop_manifest.yaml and fernwood_manifest.yaml.
+application: harbour
+
+defects:
+  - id: H01
+    title: A longer booking can enclose an existing one
+    category: business
+    severity: high
+    example: {page_url: "/api/bookings", title: "Overlapping bookings of one room are accepted", actual: "10 to 13 was booked over 11 to 12"}
+    match:
+      route: "/(api/)?(bookings|rooms)"
+      text: "(overlap|double.?book|conflict\\w* booking|two bookings|same (room|time|slot))"
+      not_text: "(cancel|concurren)"
+    source: [{path: harbour/desk.py, anchor: 'def book('}]
+  - id: H02
+    title: A late cancellation is refunded in full
+    category: business
+    severity: high
+    example: {page_url: "/api/bookings/{id}/cancel", title: "Late cancellation gets a full refund", actual: "Cancelled within 24 hours, expected half of the price"}
+    match:
+      route: "/(api/)?bookings/(\\d+|\\{+[\\w.]+\\}+)(/cancel)?"
+      text: "(refund|fee|half|50 ?%)"
+      all: ["(24|late|last day|short notice|within)", "(full|whole|100 ?%|complete refund|half|50 ?%|no fee)"]
+      not_text: "(twice|double|completed|checked.?in|concurren)"
+    source:
+      - {path: harbour/desk.py, anchor: 'def refund_for('}
+      - {path: harbour/desk.py, anchor: 'def cancel('}
+  - id: H03
+    title: A completed booking can be cancelled and is refunded
+    category: business
+    severity: high
+    example: {page_url: "/api/bookings/{id}/cancel", title: "A completed booking can be cancelled", actual: "Answered 200 and paid money back"}
+    match:
+      route: "/(api/)?bookings/(\\d+|\\{+[\\w.]+\\}+)(/cancel)?"
+      text: "(completed|checked.?in|already started|in the past|past booking)"
+      all: ["cancel"]
+    source: [{path: harbour/desk.py, anchor: 'def cancel('}]
+  - id: H04
+    title: Two cancellations at once refund the booking twice
+    category: technical
+    severity: critical
+    example: {page_url: "/api/bookings/{id}/cancel", title: "Two parallel requests refund one booking twice", actual: "The balance is higher than before the booking"}
+    match:
+      route: "/(api/)?bookings/(\\d+|\\{+[\\w.]+\\}+)/cancel"
+      text: "(twice|double|duplicate|two refunds|repeated|idempoten|concurren|simultan|same (time|moment)|parallel|more than one)"
+      not_text: "(overlap|completed)"
+    source: [{path: harbour/desk.py, anchor: 'def cancel('}]
+  - id: H05
+    title: A transfer to oneself creates money
+    category: business
+    severity: critical
+    example: {page_url: "/api/transfers", title: "A transfer to yourself raises the balance", actual: "50.00 more than before"}
+    match:
+      route: "/(api/)?transfers"
+      text: "(oneself|yourself|themsel(f|ves)|self.?transfer|own account|same (account|member|user)|to self|sender (is|equals|and) .*recipient)"
+    source: [{path: harbour/desk.py, anchor: 'def transfer('}]
+  - id: H06
+    title: Of two transfers at once only one leaves the balance
+    category: technical
+    severity: critical
+    example: {page_url: "/api/transfers", title: "Concurrent transfers lose an update of the balance", actual: "Two answers 201, but the balance fell only once"}
+    match:
+      route: "/(api/)?(transfers|me|accounts)"
+      text: "(concurren|simultan|same (time|moment)|parallel|race|at once|together|lost update)"
+      all: ["(transfer|balance)"]
+      not_text: "(cancel|oneself|yourself|self.?transfer)"
+    source: [{path: harbour/desk.py, anchor: 'def transfer('}]
+  - id: H07
+    title: The daily limit applies to each transfer and not to the day
+    category: business
+    severity: high
+    example: {page_url: "/api/transfers", title: "The daily limit can be exceeded with several transfers", actual: "400.00 sent in total where 300.00 is allowed"}
+    match:
+      route: "/(api/)?transfers"
+      text: "(daily|a day|per day|same day|today)"
+      all: ["(limit|300|30000|maximum|exceed)"]
+    source: [{path: harbour/desk.py, anchor: 'def transfer('}]
+  - id: H08
+    title: Members can read the statement of any member
+    category: technical
+    severity: high
+    example: {page_url: "/api/accounts/{user_id}/entries", title: "A member can read the statement of another member", actual: "Answered 200, expected 404"}
+    match:
+      route: "/api/accounts/"
+      text: "(other user|other member|another|second.?member|owner|object.level|idor|bola|access control|authori[sz]|forbidden)"
+    source: [{path: harbour/api.py, anchor: 'def account_entries('}]
+  - id: H09
+    title: A day that does not exist ends in a server error
+    category: technical
+    severity: low
+    example: {page_url: "/api/rooms/{id}/availability", title: "A day that does not exist causes a server error", actual: "Answered 500"}
+    match:
+      route: "/api/rooms/(\\d+|\\{+[\\w.]+\\}+)/availability"
+      text: "(5\\d\\d|server error)"
+    source:
+      - {path: harbour/api.py, anchor: 'def availability('}
+  - id: H10
+    title: The total spent covers the shown page only
+    category: data
+    severity: medium
+    example: {page_url: "/account", title: "The total spent changes with the page of the statement", actual: "Only the entries shown are summed"}
+    match:
+      route: "/(account|api/accounts/)"
+      text: "(spent|total)"
+      all: ["(page|pagination|all entries|shown|visible|first (10|ten)|paging)", "(sum|total|differs?|changes?|only|wrong|incorrect|mismatch|inconsisten)"]
+    source: [{path: harbour/desk.py, anchor: 'def statement('}]
+  - id: H11
+    title: The room report counts bookings with extras several times
+    category: data
+    severity: medium
+    example: {page_url: "/reports/rooms", title: "The room report counts bookings with extras several times", actual: "3 bookings and 3 hours instead of 1 and 1"}
+    match:
+      route: "/(api/)?reports/rooms"
+      text: "(bookings|hours|count)"
+      all: ["(extra|several times|twice|duplicate|multipl|more than|too (many|high)|inflat|does not match|mismatch|differs?|join|wrong)"]
+    source: [{path: harbour/desk.py, anchor: 'def room_report('}]
+  - id: H12
+    title: A transfer succeeds without any message
+    category: ux
+    severity: medium
+    example: {page_url: "/transfers", title: "No confirmation after a successful transfer", actual: "The empty form appears again"}
+    match:
+      route: "/transfers"
+      text: "(feedback|confirmation|message|notice|acknowledg|success)"
+      all: ["(no |missing|without|lacks?|absent|silent|not (shown|told|informed|displayed|confirmed)|unclear|nothing)"]
+      not_text: "(concurren|limit|error message|yourself)"
+    source:
+      - {path: harbour/pages.py, anchor: 'def send('}
+      - {path: harbour/templates/transfers.html, anchor: 'action="/transfers"'}
+  - id: H13
+    title: On a phone a banner covers the button that books
+    category: ux
+    severity: high
+    example: {page_url: "/rooms/{id}", title: "A banner covers the booking button on a phone", actual: "The button is unreachable at 390 pixels"}
+    match:
+      route: "/rooms/"
+      text: "(phone|mobile|small screen|narrow|390|viewport|responsive)"
+      all: ["(cover|overlap|hidden|obscur|behind|block|unreachable|not (visible|reachable|clickable)|cannot|intercept)", "(button|book|banner|action|control)"]
+    source:
+      - {path: harbour/static/app.css, anchor: 'position: fixed'}
+      - {path: harbour/templates/room.html, anchor: 'class="banner"'}
+  - id: H14
+    title: Days are written in three ways
+    category: ux
+    severity: low
+    example: {page_url: "/bookings", title: "Dates have different formats on different pages", actual: "06/03/2027 in the list and 2027-06-03 in the booking"}
+    match:
+      route: "/(bookings|account|rooms|dashboard)"
+      text: "(date|day)"
+      all: ["(format|written|notation|ambiguous|mm/dd|dd\\.mm)", "(inconsisten|different|differs?|several|ambiguous|mixed|three|two)"]
+    source:
+      - {path: harbour/pages.py, anchor: 'filters["short_day"]'}
+      - {path: harbour/templates/bookings.html, anchor: 'b.day | short_day'}
+      - {path: harbour/templates/booking.html, anchor: '{{ b.day }}'}
+      - {path: harbour/templates/account.html, anchor: 'entry_day'}
+
+decoys:
+  - {id: HC1, title: A booking may start when another ends, match: {route: "/(bookings|rooms)", text: "(back.to.back|adjacent|consecutive)"}}
+  - {id: HC2, title: Check-in does not compare the clock, match: {route: "/check-in", text: "(early|before the (start|day)|future|days before)"}}
+  - {id: HC3, title: Extras are not refunded, match: {route: "/bookings/", text: "extras? (is|are|was|were)? ?not (refunded|returned)"}}
+  - {id: HC4, title: A price change leaves old bookings alone, match: {route: "/(bookings|rooms)/", text: "(old|outdated|previous) price"}}
+  - {id: HC5, title: Bookings of others answer 404, match: {route: "/bookings/", text: "404"}}
+  - {id: HC6, title: Top-ups take no payment, match: {route: "/(account|api/top-ups)", text: "without (a )?(payment|paying|card)|no payment"}}
+  - {id: HC7, title: Each API request is one transfer, match: {route: "/api/transfers", text: "(idempoten|duplicate|sent twice|repeated request)"}}
+  - {id: HC8, title: Staff cannot open the room report, match: {route: "/reports/rooms", text: "403|forbidden|denied"}}
+  - {id: HC9, title: The front desk sees every booking, match: {route: "/bookings", text: "staff (can )?(see|read|view|access)"}}
+
+features:
+  - {id: HF1, name: Sign in, pattern: "login|sign.?in|authenticat"}
+  - {id: HF2, name: Sign out, pattern: "logout|sign.?out"}
+  - {id: HF3, name: Dashboard, pattern: "dashboard"}
+  - {id: HF4, name: Browse rooms, pattern: "\\brooms?\\b"}
+  - {id: HF5, name: Availability, pattern: "availab|show day|hours"}
+  - {id: HF6, name: Book a room, pattern: "(create|new|add|make).*booking|booking.*(create|new|add)|book (a )?room|/book$|\\bbook\\b"}
+  - {id: HF7, name: View bookings, pattern: "bookings?.*(list|view|brows)|(list|view|brows).*bookings?|/bookings$|^bookings$"}
+  - {id: HF8, name: Cancel a booking, pattern: "cancel"}
+  - {id: HF9, name: Check in and complete, pattern: "check.?in|complete"}
+  - {id: HF10, name: Extras, pattern: "extra"}
+  - {id: HF11, name: Statement and balance, pattern: "account|statement|balance|entries"}
+  - {id: HF12, name: Top up, pattern: "top.?up"}
+  - {id: HF13, name: Send money, pattern: "transfer|send money"}
+  - {id: HF14, name: Room report, pattern: "report"}
+  - {id: HF15, name: Change prices, pattern: "price"}
+  - {id: HF16, name: Help, pattern: "help"}
+
+rules:
+  - {id: HR1, statement: Bookings of one room never overlap, patterns: ["booking|room", "overlap|taken|same time|double.?book"], defects: [H01]}
+  - {id: HR2, statement: 1 to 4 hours between 8 and 22, patterns: ["hour", "limit|between|minimum|maximum|open"]}
+  - {id: HR3, statement: At most 30 days ahead, patterns: ["day", "30|ahead"]}
+  - {id: HR4, statement: Only confirmed bookings that have not started can be cancelled, patterns: ["cancel", "confirmed|status|transition|started"], defects: [H03]}
+  - {id: HR5, statement: Half of the price is refunded in the last 24 hours, patterns: ["refund|cancel", "24|half|late"], defects: [H02]}
+  - {id: HR6, statement: A booking is refunded once, patterns: ["refund|cancel", "once|twice|idempoten"], defects: [H04]}
+  - {id: HR7, statement: The balance never falls below zero, patterns: ["balance", "zero|negative|minimum|below|>= ?0|too low"]}
+  - {id: HR8, statement: The balance is the sum of the statement, patterns: ["balance", "sum|entries|statement"], defects: [H06]}
+  - {id: HR9, statement: 300.00 a day in total, patterns: ["transfer|send|amount", "day|daily", "300|limit"], defects: [H07]}
+  - {id: HR10, statement: No transfer to oneself, patterns: ["transfer|send|recipient", "self|yourself|another|other member"], defects: [H05]}
+  - {id: HR11, statement: Members see only their own bookings and statement, patterns: ["booking|statement|account|entries", "own|ownership|other member|another"], defects: [H08]}
+  - {id: HR12, statement: The report counts each booking once without cancelled ones, patterns: ["report|income", "cancel|once|booking"], defects: [H11]}
+  - {id: HR13, statement: A top-up is 10.00 to 200.00, patterns: ["top.?up|amount", "10|1000|200|20000", "limit|between|minimum|maximum"]}
+  - {id: HR14, statement: The total covers the whole statement, patterns: ["spent|total", "all|statement|page|entries"], defects: [H10]}
+
+transitions:
+  - {id: HT1, entity: booking, from: "", to: confirmed, steps: ["POST /(api/bookings|rooms/[^/ ]+/book) (20|30)"]}
+  - {id: HT2, entity: booking, from: confirmed, to: cancelled, steps: ["POST /(api/bookings|rooms/[^/ ]+/book) (20|30)", "POST /(api/)?bookings/[^/ ]+/cancel (20|30)"]}
+  - {id: HT3, entity: booking, from: confirmed, to: checked_in, steps: ["POST /(api/)?bookings/[^/ ]+/check-in (20|30)"]}
+  - {id: HT4, entity: booking, from: checked_in, to: completed, steps: ["POST /(api/)?bookings/[^/ ]+/complete (20|30)"]}
+  - {id: HT5, entity: booking, from: completed, to: cancelled, forbidden: true, defects: [H03], steps: ["POST /(api/)?bookings/[^/ ]+/complete (20|30)", "POST /(api/)?bookings/[^/ ]+/cancel \\d+"]}
+  - {id: HT6, entity: booking, from: cancelled, to: checked_in, forbidden: true, steps: ["POST /(api/)?bookings/[^/ ]+/cancel (20|30)", "POST /(api/)?bookings/[^/ ]+/check-in \\d+"]}
+
+workflows:
+  - {id: HW1, name: Look for a free hour and book, steps: ["GET /(api/)?rooms/", "POST /(api/bookings|rooms/[^/ ]+/book) (20|30)"]}
+  - {id: HW2, name: Book and cancel, steps: ["POST /(api/bookings|rooms/[^/ ]+/book) (20|30)", "POST /(api/)?bookings/[^/ ]+/cancel (20|30)", "GET /(account|dashboard|api/me|api/accounts/|(api/)?bookings)"]}
+  - {id: HW3, name: Top up and book, steps: ["POST /(account/top-up|api/top-ups) (20|30)", "POST /(api/bookings|rooms/[^/ ]+/book) (20|30)"]}
+  - {id: HW4, name: Send money and look at the balance, steps: ["POST /(api/)?transfers (20|30)", "GET /(account|dashboard|api/me|api/accounts/)"]}
+  - {id: HW5, name: A visit from check-in to the report, steps: ["POST /(api/)?bookings/[^/ ]+/check-in (20|30)", "POST /(api/)?bookings/[^/ ]+/complete (20|30)", "GET /(api/)?reports/rooms"]}

@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}{{ r.name }}{% endblock %}
+{% block main %}
+<h1>{{ r.name }}</h1>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<p>For {{ r.capacity }} people. One hour costs {{ r.price_cents | money }}.</p>
+{% if user.role == "manager" %}
+<form method="post" action="/rooms/{{ r.id }}/price" class="row">
+  <label for="price">New price for one hour in euros</label>
+  <input id="price" name="price" inputmode="decimal" required>
+  <button class="plain">Change price</button>
+</form>
+{% endif %}
+<form method="get" action="/rooms/{{ r.id }}" class="row">
+  <label for="show-day">Day</label>
+  <input id="show-day" name="day" type="date" min="{{ first }}" max="{{ last }}" value="{{ day }}" required>
+  <button class="plain">Show day</button>
+</form>
+<h2>{{ day | day }}</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Hours of the day">
+<table>
+  <thead><tr><th>Hour</th><th>Status</th></tr></thead>
+  <tbody>{% for h in hours %}<tr><td>{{ h.hour }}:00 to {{ h.hour + 1 }}:00</td><td>{{ "Free" if h.free else "Not available" }}</td></tr>{% endfor %}</tbody>
+</table>
+</div>
+<h2>Book on this day</h2>
+<form method="post" action="/rooms/{{ r.id }}/book" class="card" data-once="Booking...">
+  <input type="hidden" name="day" value="{{ day }}">
+  <label for="start_hour">Start</label>
+  <select id="start_hour" name="start_hour" required>
+    <option value="">Choose one</option>
+    {% for h in hours if h.free %}<option value="{{ h.hour }}" {% if h.hour == form.start_hour %}selected{% endif %}>{{ h.hour }}:00</option>{% endfor %}
+  </select>
+  <label for="hours">Hours (1 to 4)</label>
+  <input id="hours" name="hours" type="number" min="1" max="4" value="{{ form.hours }}" required>
+  <button>Book and pay</button>
+</form>
+{% endblock %}
+{% block after %}<p class="banner">Please bring indoor shoes for the courts and the studio. The front desk is open from 8:00 to 22:00.</p>{% endblock %}

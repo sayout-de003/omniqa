@@ -1,0 +1,2 @@
+{% macro error(errors, name) %}{% if errors[name] %}<span class="error" id="{{ name }}-error" role="alert">{{ errors[name] }}</span>{% endif %}{% endmacro %}
+{% macro invalid(errors, name) %}{% if errors[name] %}aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %}{% endmacro %}

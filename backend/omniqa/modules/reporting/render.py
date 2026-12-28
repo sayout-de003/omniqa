@@ -194,6 +194,34 @@ def to_pdf(d: dict[str, Any]) -> bytes:
 
 
 # ---------------------------------------------------------------- the report of one run
+def _review(f: dict[str, Any]) -> str:
+    if other := f["root_cause"].get("same_cause_as"):
+        return f"same cause as {other}, not counted again"
+    v = f.get("verification") or {}
+    return f"{v.get('verdict', '')}{': ' + v['reason'] if v.get('reason') else ''}"
+
+
+def _quality_sections(q: dict[str, Any] | None) -> list[Any]:
+    from .kinds import INFERRED, Section
+
+    if not q:
+        return []
+    numbers = Section("quality", "Quality", INFERRED, "What was not tested adds nothing to the index. Its weights are a judgement and are not "
+                      f"calibrated against real releases. {q['scores'].get('note', '')}".strip())
+    numbers.figure("index", "Quality index", q["index"], "of 100", note="" if q["index"] is not None else "Too little was tested")
+    numbers.figure("coverage", "Tested, of what the index looks at", round(100 * q["coverage"]), "%")
+    for key, label in (("technical", "Technical correctness"), ("business", "Business correctness"), ("user_experience", "User experience")):
+        numbers.figure(key, label, (q["scores"].get(key) or {}).get("score"), "of 100")
+    numbers.table({"name": "Area", "status": "Status", "score": "Score", "coverage": "Tested, %", "reasons": "Why"}, [
+        {"name": d["name"], "status": d["status"].replace("_", " "), "score": "none" if d["score"] is None else d["score"],
+         "coverage": round(100 * d["coverage"]), "reasons": " ".join(d["reasons"])} for d in q["dimensions"]])
+    ready = Section("readiness", "Readiness", INFERRED, "Not known is not a pass.")
+    ready.figure("ready", "Ready", q["readiness"].get("ready"))
+    ready.table({"rule": "Rule", "result": "Result", "detail": "Detail"}, [
+        {"rule": x["description"], "result": x["result"], "detail": x["detail"]} for x in q["readiness"].get("rules", [])])
+    return [numbers, ready]
+
+
 def run_document(r: dict[str, Any]) -> dict[str, Any]:
     """The stored run report in the common form, for PDF."""
     from .kinds import COVERAGE, INFERRED, LIMITS, Section
@@ -210,21 +238,22 @@ def run_document(r: dict[str, Any]) -> dict[str, Any]:
     gate.table({"rule": "Rule", "result": "Result", "detail": "Detail"}, [
         {"rule": g["description"], "result": "passed" if g["passed"] else "failed", "detail": g["detail"]}
         for g in r["gate"].get("rules", [])])
+    quality = _quality_sections(r.get("quality"))
     coverage = Section("coverage", "Coverage", note="Four separate measurements. They cannot be added or averaged.").table(
         {"type": "Type", "covered": "Covered", "total": "Total", "percent": "Percent", "note": "Meaning"},
         [{"type": label, "note": c.get("note") or meaning} | {k: c.get(k) for k in ("covered", "total", "percent")}
          for key, (label, meaning) in COVERAGE.items() for c in [r["summary"]["coverage"].get(key) or {}]])
     findings = Section("findings", "Findings").table(
-        {"title": "Finding", "classification": "Type", "severity": "Severity", "confidence": "Confidence", "status": "Status",
+        {"title": "Finding", "classification": "Type", "severity": "Severity", "confidence": "Confidence", "review": "Second look", "status": "Status",
          "reproduced": "Reproduced", "page_url": "Page", "expected": "Expected", "actual": "Actual", "steps": "Steps"},
         [{k: f[k] for k in ("title", "severity", "confidence", "status", "page_url", "expected", "actual")} | {
-            "classification": f["classification"].replace("_", " "), "basis": _basis(f),
+            "classification": f["classification"].replace("_", " "), "basis": _basis(f), "review": _review(f),
             "reproduced": f"{f['reproduced_count']} of {f['attempted_count']}",
             "steps": "\n".join(f"{i}. {x}" for i, x in enumerate(f["reproduction"], 1))} for f in r["findings"]])
     causes = Section("causes", "Likely causes and source locations", INFERRED,
-                     "Suggestions for where to look. They are not confirmed.").table(
+                     "Suggestions for where to look. They are not confirmed, unless the application's own error names the place.").table(
         {"title": "Finding", "cause": "Likely cause", "confidence": "Confidence", "source": "Source"},
-        [{"title": f["title"], "cause": f["root_cause"].get("text", ""), "confidence": f["root_cause"].get("confidence", ""),
+        [{"title": f["title"], "cause": f["root_cause"].get("text", ""), "confidence": "confirmed" if f["root_cause"].get("confirmed_cause") else f["root_cause"].get("confidence", ""),
           "source": "\n".join(f"{s['path']}:{s.get('line_start') or 1}" for s in f["source_refs"][:5] if s.get("path"))}
          for f in r["findings"] if f["root_cause"].get("text") or any(s.get("path") for s in f["source_refs"])])
     scenarios = Section("scenarios", "Scenarios").table(
@@ -240,5 +269,5 @@ def run_document(r: dict[str, Any]) -> dict[str, Any]:
     scope |= {k: run[k] for k in ("branch", "commit_sha", "application_version") if run.get(k)}
     return {"schema_version": "1.0", "kind": "run", "title": f"{run['project']} test report", "scope": scope,
             "generated_at": run["finished_at"] or "while the run is in progress", "period": None, "limits": [r["limits"], *LIMITS[1:]],
-            "sections": [vars(s) for s in (results, problems, gate, coverage, findings, causes, scenarios, untested)
+            "sections": [vars(s) for s in (results, problems, gate, *quality, coverage, findings, causes, scenarios, untested)
                          if s.rows or s.figures or s.key == "findings"]}

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Subscription{% endblock %}
+{% block main %}
+<h1>Subscription</h1>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<dl>
+  <dt>Plan</dt><dd>{{ user.plan }}</dd>
+  <dt>Status</dt><dd>{{ user.workspace_status }}</dd>
+  <dt>Active projects</dt><dd>{{ used.projects }} of {{ plans[user.plan].projects }}</dd>
+  <dt>Seats</dt><dd>{{ used.seats }} of {{ plans[user.plan].seats }}</dd>
+</dl>
+{% if user.workspace_status == "cancelled" %}
+<form method="post" action="/subscription/reactivate"><button>Reactivate subscription</button></form>
+{% else %}
+<form method="post" action="/subscription/plan" class="row">
+  <label for="plan">Plan</label>
+  <select id="plan" name="plan">{% for name, limits in plans.items() %}<option value="{{ name }}" {% if name == user.plan %}selected{% endif %}>{{ name }}: {{ limits.projects }} projects, {{ limits.seats }} seats</option>{% endfor %}</select>
+  <button>Change plan</button>
+</form>
+<div class="row">
+{% if user.workspace_status == "trial" %}<form method="post" action="/subscription/activate"><button>Activate subscription</button></form>{% endif %}
+<form method="post" action="/subscription/cancel" data-confirm="Cancel the subscription? The workspace becomes read-only."><button class="danger">Cancel subscription</button></form>
+</div>
+{% endif %}
+{% endblock %}

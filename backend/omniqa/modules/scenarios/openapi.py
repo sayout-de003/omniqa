@@ -1,5 +1,6 @@
 """Scenarios from an OpenAPI 3 or Swagger 2 document. What the document states is a `specified` oracle."""
 
+import json
 import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
@@ -256,9 +257,16 @@ def _body_cases(op: Op, body: Any, role: str | None, key: str, common: dict[str,
     props = {n: core(p)[0] for n, p in (core(schema)[0].get("properties") or {}).items()}
     shared = {**common, "mutates_state": True}
     for c in cases(schema, body):
+        before: list[Step] = []
         if c.only_no_crash:
             result, title = [], f"{op.name} survives a body {c.title}"
         elif c.accepted:
+            # A limit does not promise that the value fits the data: there may be less in stock. So the neighbour goes first, as
+            # another record. If that is refused too, the limit is not the reason and nothing was tested.
+            other = json.loads(json.dumps(c.inside).replace("{{unique}}", "{{unique}}2"))
+            before = [request(op.method, op.url, "Send a value just inside the limit", check(
+                "http_status", "A value just inside the limit is accepted", severity=c.severity, op="lt", number=400),
+                json_body=other, auth_role=role).model_copy(update={"setup": True})]
             result = [check("http_status", "A value on the limit is accepted", severity=c.severity, op="lt", number=400)]
             title = f"{op.name} accepts a body {c.title}"
         else:
@@ -266,7 +274,7 @@ def _body_cases(op: Op, body: Any, role: str | None, key: str, common: dict[str,
             title = f"{op.name} rejects a body {c.title}"
         normal = not c.only_no_crash and not c.accepted
         yield spec(f"{key}.{c.key}", title, T.NEGATIVE if normal else T.BOUNDARY,
-                   [request(op.method, op.url, "Send the body", no_5xx(), *result, json_body=c.body, auth_role=role)],
+                   [*before, request(op.method, op.url, "Send the body", no_5xx(), *result, json_body=c.body, auth_role=role)],
                    priority=3 if normal else 4, **shared)
     yield spec(f"{key}.malformed", f"{op.name} rejects malformed JSON", T.NEGATIVE,
                [request(op.method, op.url, "Send broken JSON", no_5xx(), check("http_status", "A 4xx status is returned", severity=S.LOW, one_of=[400, 415, 422]),

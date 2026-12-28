@@ -16,6 +16,7 @@ from ...db.models import (
     Membership,
     Organization,
     Project,
+    QualityAssessment,
     RegressionResult,
     RepairProposal,
     ScenarioExecution,
@@ -23,6 +24,7 @@ from ...db.models import (
     User,
     now,
 )
+from ..defect_intelligence.counting import counted
 from ..notifications.service import KINDS, notify
 
 log = structlog.get_logger()
@@ -48,6 +50,13 @@ def _pass_rate(db: Session, project_id: str, start: datetime, end: datetime) -> 
     return rows["passed"], rows["passed"] + rows["failed"]
 
 
+def _quality(db: Session, project_id: str, start: datetime, end: datetime) -> QualityAssessment | None:
+    """The last assessment of the week."""
+    Q = QualityAssessment
+    return db.scalar(select(Q).join(TestRun, TestRun.id == Q.run_id).where(
+        Q.project_id == project_id, TestRun.finished_at >= start, TestRun.finished_at < end).order_by(Q.id.desc()).limit(1))
+
+
 def build(db: Session, org_id: str, start: datetime) -> dict[str, Any]:
     """Counted from the stored runs and findings of [start, start + 7 days)."""
     end, before = start + timedelta(days=7), start - timedelta(days=7)
@@ -64,19 +73,33 @@ def build(db: Session, org_id: str, start: datetime) -> dict[str, Any]:
         passed, evaluated = _pass_rate(db, p.id, start, end)
         old_passed, old_evaluated = _pass_rate(db, p.id, before, start)
         regressions = db.scalars(select(RegressionResult.newly_failing).where(RegressionResult.run_id.in_([r.id for r in runs]))).all() if runs else []
+        quality, earlier = _quality(db, p.id, start, end), _quality(db, p.id, before, start)
         projects.append({
-            "id": p.id, "name": p.name, "runs": len(runs), "runs_by_status": dict(Counter(r.status for r in runs)),
+            "id": p.id, "name": p.name, "runs": len(runs), "quality_index": quality.index if quality else None,
+            "previous_quality_index": earlier.index if earlier else None, "quality_coverage": quality.coverage if quality else None,
+            "ready": quality.readiness.get("ready") if quality else None, "assessed": quality is not None, "runs_by_status": dict(Counter(r.status for r in runs)),
             "gate_passed": sum(r.gate.get("passed") is True for r in runs), "gate_failed": sum(r.gate.get("passed") is False for r in runs),
             "tests_passed": passed, "tests_evaluated": evaluated,
             "pass_percent": round(100 * passed / evaluated, 1) if evaluated else None,
             "previous_pass_percent": round(100 * old_passed / old_evaluated, 1) if old_evaluated else None,
             "scenarios_newly_failing": len({s for x in regressions for s in x}),
-            "new_findings": count(own, *in_week(F.created_at)),
+            "new_findings": count(own, counted(), *in_week(F.created_at)),
             "verified_fixed": count(own, F.status == "verified_fixed", *in_week(F.updated_at)),
-            "open_findings": dict(db.execute(select(F.severity, func.count()).where(own, F.status.in_(OPEN)).group_by(F.severity)).all()),
+            "open_findings": dict(db.execute(select(F.severity, func.count()).where(own, F.status.in_(OPEN), counted()).group_by(F.severity)).all()),
             "repairs_merged": count(RepairProposal.project_id == p.id, RepairProposal.status == "merged",
                                     *in_week(RepairProposal.updated_at), column=RepairProposal.id)})
     return {"week": week_name(start), "from": start.date().isoformat(), "to": (end - timedelta(days=1)).date().isoformat(), "projects": projects}
+
+
+def _quality_text(p: dict[str, Any]) -> str:
+    if not p.get("assessed"):
+        return ""
+    ready = {True: "ready", False: "not ready"}.get(p["ready"], "readiness not known")
+    if p["quality_index"] is None:
+        return f" Too little was tested for a quality index; {ready}."
+    old = p["previous_quality_index"]
+    return (f" Quality index {p['quality_index']:g} of 100" + (f" ({old:g} the week before)" if old is not None else "")
+            + f", with {round(100 * p['quality_coverage'])}% tested; {ready}.")
 
 
 def as_text(s: dict[str, Any]) -> str:
@@ -92,7 +115,7 @@ def as_text(s: dict[str, Any]) -> str:
             rate = f"{p['pass_percent']:g}% of tests passed" + (f" ({old:g}% the week before)" if old is not None else "")
         serious = "".join(f", {opened[k]} {k}" for k in ("critical", "high") if opened.get(k))
         out.append(f"{p['name']}: {p['runs']} runs, {rate}. {p['gate_failed']} quality gates failed. {p['new_findings']} new findings, "
-                   f"{p['verified_fixed']} verified as fixed, {total} open{serious}.")
+                   f"{p['verified_fixed']} verified as fixed, {total} open{serious}.{_quality_text(p)}")
     return "\n".join(out)
 
 

@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 import structlog
-from omniqa_contracts import tracing
+from omniqa_contracts import quality, tracing  # noqa: F401 - quality registers the input of LOGIC_STATEFUL
 from omniqa_contracts.enums import EvidenceType, FailureClassification, Operation
 from omniqa_contracts.protocol import (
     INPUT_MODELS,
@@ -64,6 +64,7 @@ HANDLERS: dict[Operation, Callable[["JobContext"], dict]] = {
     Operation.DATABASE_CHECK: _lazy("database.handler:check"),
     Operation.PERFORMANCE_LOAD: _lazy("load.handler:run"),
     Operation.SECURITY_SCAN: _lazy("scan.handler:scan"),
+    Operation.LOGIC_STATEFUL: _lazy("logic.handler:run"),
 }
 
 

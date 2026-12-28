@@ -199,6 +199,9 @@ def ingest_discovery(db: Session, run_id: str, bundle: DiscoveryBundle) -> None:
         "forms": sum(len(p.forms) for p in bundle.pages), "login_ok": bundle.login_ok,
         "external_origins": bundle.external_origins[:50]}}
     db.flush()
+    from ..business_rules.service import ingest_discovery_rules
+
+    ingest_discovery_rules(db, run_id, bundle)
 
 
 def ingest_analysis(db: Session, run_id: str | None, snapshot_id: str, bundle: AnalysisBundle) -> None:
@@ -286,6 +289,9 @@ def ingest_analysis(db: Session, run_id: str | None, snapshot_id: str, bundle: A
                     "tests": len(bundle.tests), "dependencies": len(bundle.dependencies),
                     "static_issues": len(bundle.static_issues), "unresolved": bundle.unresolved[:200]}
     db.flush()
+    from ..business_rules.service import ingest_source_rules
+
+    ingest_source_rules(db, project_id=repo.project_id, snapshot_id=snapshot_id, bundle=bundle)
 
 
 def add_scenario(db: Session, *, org_id: str, project_id: str, scenario_id: str, key: str, title: str, feature_key: str) -> None:

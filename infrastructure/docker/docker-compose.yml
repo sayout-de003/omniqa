@@ -33,6 +33,7 @@ x-control: &control
     OMNIQA_LLM_BASE_URL: ${OMNIQA_LLM_BASE_URL:-}
     OMNIQA_LLM_MODEL_REASONING: ${OMNIQA_LLM_MODEL_REASONING:-}
     OMNIQA_LLM_MODEL_SMALL: ${OMNIQA_LLM_MODEL_SMALL:-}
+    OMNIQA_LLM_VISION: ${OMNIQA_LLM_VISION:-auto}
     OMNIQA_GITHUB_APP_ID: ${OMNIQA_GITHUB_APP_ID:-}
     OMNIQA_GITHUB_APP_SLUG: ${OMNIQA_GITHUB_APP_SLUG:-}
     OMNIQA_GITHUB_APP_PRIVATE_KEY: ${OMNIQA_GITHUB_APP_PRIVATE_KEY:-}
@@ -150,7 +151,7 @@ services:
       <<: *worker-env
       # Chromium's own sandbox needs user namespaces that this container drops. The container is the boundary.
       OMNIQA_WORKER_CHROMIUM_SANDBOX: "false"
-      OMNIQA_WORKER_OPERATIONS: '["browser.discover","browser.execute_scenario","browser.audit","api.execute_scenario","repository.analyze","connection.check","database.check","performance.load","security.scan"]'
+      OMNIQA_WORKER_OPERATIONS: '["browser.discover","browser.execute_scenario","browser.audit","api.execute_scenario","repository.analyze","connection.check","database.check","performance.load","security.scan","logic.stateful"]'
 
   # Takes proposed fixes and has them tested by its own Docker daemon, never by the one of this host.
   repair-worker:

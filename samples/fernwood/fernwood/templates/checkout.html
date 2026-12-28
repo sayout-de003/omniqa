@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% import "macros.html" as f %}
+{% block title %}Checkout{% endblock %}
+{% block main %}
+<h1>Checkout</h1>
+<div class="panel">{% include "totals.html" %}</div>
+<form method="post" action="/checkout" class="card">
+  <label for="name">Recipient</label>
+  <input id="name" name="name" autocomplete="name" maxlength="100" value="{{ form.name }}" required {{ f.invalid(errors, "name") }}>
+  {{ f.error(errors, "name") }}
+  <label for="address">Delivery address</label>
+  <textarea id="address" name="address" autocomplete="street-address" maxlength="300" rows="3" required {{ f.invalid(errors, "address") }}>{{ form.address }}</textarea>
+  {{ f.error(errors, "address") }}
+  <label for="card">Card number (16 digits)</label>
+  <input id="card" name="card" inputmode="numeric" autocomplete="cc-number" maxlength="19" required {{ f.invalid(errors, "card") }}>
+  {{ f.error(errors, "card") }}
+  <button>Pay {{ cart.total | money }}</button>
+</form>
+<p><a href="/cart">Back to cart</a></p>
+{% endblock %}

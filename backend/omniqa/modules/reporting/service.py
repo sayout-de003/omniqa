@@ -49,12 +49,14 @@ def count(executions: list[m.ScenarioExecution]) -> dict[str, int]:
 
 def summarize(db: Session, run: m.TestRun) -> dict[str, Any]:
     F = m.Finding
+    from ..defect_intelligence.counting import counts
+
     findings = list(db.scalars(select(F).where(F.last_run_id == run.id)))
     return {
         "executions": count([e for e, _ in _tests(db, run)]),
         "findings": {
             "seen": len(findings), "new": sum(f.first_run_id == run.id for f in findings),
-            "open_by_severity": {s: sum(f.severity == s and f.status in OPEN for f in findings) for s in SEVERITIES},
+            "open_by_severity": {s: sum(f.severity == s and f.status in OPEN and counts(f) for f in findings) for s in SEVERITIES},
         },
         "coverage": coverage(db, run),
     }
@@ -108,7 +110,8 @@ def _source_coverage(db: Session, run: m.TestRun, executions: list[m.ScenarioExe
 def _finding(f: m.Finding, evidence: list[str]) -> dict[str, Any]:
     keys = ["id", "title", "description", "classification", "severity", "confidence", "evidence_level", "status",
             "feature_id", "scenario_id", "environment_id", "application_version", "commit_sha", "page_url", "expected",
-            "actual", "reproduction", "reproduced_count", "attempted_count", "source_refs", "root_cause", "remediation"]
+            "actual", "reproduction", "reproduced_count", "attempted_count", "source_refs", "root_cause", "remediation", "dimension", "impact",
+            "verification"]
     return {k: getattr(f, k) for k in keys} | {"evidence_ids": evidence}
 
 
@@ -123,6 +126,10 @@ def build_report(db: Session, run: m.TestRun, status: str | None = None) -> dict
             FE.finding_id.in_([f.id for f in findings]))):
         links.setdefault(finding_id, []).append(evidence_id)
     regression = db.scalar(select(m.RegressionResult).where(m.RegressionResult.run_id == run.id))
+    from ..quality.service import for_run
+    from ..quality.service import summary as quality_summary
+
+    assessed = for_run(db, run.id)
     F_ = m.Feature
     tested = {s.feature_id for e, s in _tests(db, run) if e.status in ("passed", "failed")}
     gaps = [{"id": f.id, "name": f.name, "status": f.status} for f in db.scalars(select(F_).where(
@@ -134,6 +141,7 @@ def build_report(db: Session, run: m.TestRun, status: str | None = None) -> dict
         | {"status": status or run.status, "project": project.name, "environment": env.name, "base_url": env.base_url},
         "summary": {**run.summary, **summarize(db, run)},
         "gate": run.gate,
+        "quality": quality_summary(assessed) if assessed else None,
         "executions": [{
             "id": e.id, "scenario_id": s.id, "title": s.title, "category": s.category, "priority": s.priority,
             "status": e.status, "flaky": e.flaky, "quarantined": s.quarantined,
@@ -200,7 +208,7 @@ def to_sarif(r: dict[str, Any]) -> dict[str, Any]:
     level = {"critical": "error", "high": "error", "medium": "warning"}
     results = []
     for f in r["findings"]:
-        if f["status"] == "dismissed":
+        if f["status"] == "dismissed" or (f.get("verification") or {}).get("verdict") == "rejected":
             continue
         result: dict[str, Any] = {
             # A check names its own rule; code scanning tools group and suppress results by it.
@@ -244,17 +252,31 @@ article h3{margin:0 0 .3rem;font-size:1.05rem}.m{color:#5b6470}pre{white-space:p
 {% if r.gate.rules %}<h2>Quality gate: {{ "passed" if r.gate.passed else "failed" }}</h2><table>
 {% for g in r.gate.rules %}<tr><td>{{ "Pass" if g.passed else "Fail" }}</td><td>{{ g.description }}</td><td>{{ g.detail }}</td></tr>
 {% endfor %}</table>{% endif %}
+{% if r.quality %}{% set q = r.quality %}<h2>Quality {{ badge("inferred") }}</h2>
+<p>{% if q.index is none %}No quality index. {% else %}Quality index {{ q.index }} of 100. {% endif %}{{ q.scores.note }}
+Tested {{ (q.coverage * 100)|round|int }}% of what the index looks at. What was not tested adds nothing to it.</p>
+<p>{% for k, label in (("technical", "Technical correctness"), ("business", "Business correctness"), ("user_experience", "User experience")) %}
+{% set s = q.scores[k] or {} %}{{ label }}: {% if s.score is number %}{{ s.score }}{% else %}not enough tested{% endif %}. {% endfor %}</p>
+<table><tr><th>Area</th><th>Status</th><th>Score</th><th>Tested</th><th>Why</th></tr>
+{% for d in q.dimensions %}<tr><td>{{ d.name }}</td><td>{{ d.status|replace("_", " ") }}</td><td>{{ "none" if d.score is none else d.score }}</td>
+<td>{{ (d.coverage * 100)|round|int }}%</td><td>{{ d.reasons|join(" ") }}</td></tr>{% endfor %}</table>
+<h2>Ready: {{ {true: "yes", false: "no"}.get(q.readiness.ready, "not known") }}</h2><table>
+{% for g in q.readiness.rules %}<tr><td>{{ g.result|capitalize }}</td><td>{{ g.description }}</td><td>{{ g.detail }}</td></tr>
+{% endfor %}</table><p class="m">The weights of the index are a judgement. They are not calibrated against real releases.</p>{% endif %}
 <h2>Coverage {{ badge("measured") }}</h2><table>{{ cov("Features exercised", r.summary.coverage.features) }}
 {{ cov("Scenarios evaluated", r.summary.coverage.scenarios) }}{{ cov("Selected scenarios that finished", r.summary.coverage.execution) }}
 {{ cov("Backend routes requested", r.summary.coverage.source) }}</table><p class="m">{{ r.limits }}</p>
 <h2>Findings</h2>{% for f in r.findings %}<article><h3>{{ f.title }} {{ badge(basis(f)) }}</h3>
 <p class="m">{{ f.classification|replace("_", " ") }}. Severity {{ f.severity }}, confidence {{ f.confidence }}.
 Reproduced {{ f.reproduced_count }} of {{ f.attempted_count }} times. {{ f.page_url }}</p>
-{% if f.description %}<p>{{ f.description }}</p>{% endif %}
+{% if f.verification and f.verification.verdict and f.verification.verdict != "upheld" %}<p>Second look: {{ f.verification.verdict }}. {{ f.verification.reason }}
+{% if f.verification.verdict == "rejected" %}It does not count.{% endif %}</p>{% endif %}
+{% if f.root_cause.same_cause_as %}<p>It has the same cause as finding {{ f.root_cause.same_cause_as }} and is not counted again.</p>{% endif %}
+{% if f.description %}<p>{{ f.description }}</p>{% endif %}{% if f.impact %}<p>Impact: {{ f.impact }}</p>{% endif %}
 {% if f.expected %}<p>Expected: {{ f.expected }}</p>{% endif %}{% if f.actual %}<p>Actual: {{ f.actual }}</p>{% endif %}
 {% if f.reproduction %}<ol>{% for s in f.reproduction %}<li>{{ s }}</li>{% endfor %}</ol>{% endif %}
-{% if f.root_cause.text or f.source_refs|selectattr("path", "defined")|list %}<div class="i"><p>{{ badge("inferred") }} Where to look. This is not confirmed.</p>
-{% if f.root_cause.text %}<p>Likely cause ({{ f.root_cause.confidence }} confidence): {{ f.root_cause.text }}</p>{% endif %}
+{% if f.root_cause.text or f.source_refs|selectattr("path", "defined")|list %}<div class="i"><p>{{ badge("inferred") }} {% if f.root_cause.confirmed_cause %}The error of the application names this place.{% else %}Where to look. This is not confirmed.{% endif %}</p>
+{% if f.root_cause.text %}<p>{{ "Cause" if f.root_cause.confirmed_cause else "Likely cause" }} ({{ f.root_cause.confidence }} confidence): {{ f.root_cause.text }}</p>{% endif %}
 {% for s in f.source_refs if s.path %}<p><code>{{ s.path }}:{{ s.line_start or 1 }}</code></p>{% endfor %}</div>{% endif %}
 </article>{% else %}<p>No findings in this run.</p>{% endfor %}
 <h2>Scenarios</h2><table><tr><th>Scenario</th><th>Category</th><th>Result</th><th>Detail</th></tr>

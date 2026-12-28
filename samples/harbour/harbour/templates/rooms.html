@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Rooms{% endblock %}
+{% block main %}
+<h1>Rooms</h1>
+<div class="scroll" tabindex="0" role="region" aria-label="Room list">
+<table>
+  <thead><tr><th>Room</th><th class="number">People</th><th class="number">Price for one hour</th></tr></thead>
+  <tbody>{% for r in rows %}<tr><td><a href="/rooms/{{ r.id }}">{{ r.name }}</a></td><td class="number">{{ r.capacity }}</td><td class="number">{{ r.price_cents | money }}</td></tr>{% endfor %}</tbody>
+</table>
+</div>
+{% endblock %}

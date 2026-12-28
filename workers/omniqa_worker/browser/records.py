@@ -289,7 +289,8 @@ def before_submit(s: BrowserSession) -> Before:
 
 def submitted(s: BrowserSession, target: Any, before: Before) -> Verdict:
     want, page = "the form is accepted", s.page
-    writes = [x for x in s.requests[before.requests :] if x["method"] not in ("GET", "HEAD", "OPTIONS")]
+    # An answer that the test replaced or lost says nothing about whether the application accepted the form.
+    writes = [x for x in s.requests[before.requests :] if x["method"] not in ("GET", "HEAD", "OPTIONS") and not x.get("injected")]
     state = page.evaluate(SUBMIT_STATE)
     bad = next((t for t in state["bad"] if t not in before.notes), None)
     good = next((t for t in state["good"] if t not in before.notes), None)

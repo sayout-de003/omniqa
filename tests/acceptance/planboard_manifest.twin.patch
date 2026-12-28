@@ -1,0 +1,214 @@
+diff --git a/planboard/api.py b/planboard/api.py
+index 1955623..fee2a84 100644
+--- a/planboard/api.py
++++ b/planboard/api.py
+@@ -36,7 +36,7 @@ class ProjectIn(BaseModel):
+ 
+ class ProjectPatch(BaseModel):
+     name: str | None = Field(None, min_length=1, max_length=100)
+-    description: str = Field("", max_length=2000)
++    description: str | None = Field(None, max_length=2000)
+ 
+ 
+ class ProjectOut(BaseModel):
+@@ -170,8 +170,9 @@ def update_project(project_id: Id, body: ProjectPatch, user: Admin, db: Db) -> P
+     """Changes the fields that are sent and keeps the others."""
+     work.require_writable(user)
+     project = work.find_project(db, user, project_id)
++    changes = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
+     db.execute("update projects set name = ?, description = ? where id = ?",
+-               (body.name or project["name"], body.description, project_id))
++               (changes.get("name", project["name"]), changes.get("description", project["description"]), project_id))
+     db.commit()
+     return out(ProjectOut, work.find_project(db, user, project_id))
+ 
+@@ -247,10 +248,7 @@ def list_invitations(user: Admin, db: Db) -> list[InvitationOut]:
+ 
+ @router.post("/invitations", status_code=201)
+ def create_invitation(body: InvitationIn, user: Admin, db: Db) -> InvitationOut:
+-    invitation_id = work.invite(db, user, body.email, body.role)
+-    if invitation_id is None:
+-        raise HTTPException(409, "All seats of the plan are taken")
+-    return invitation_out(work.find_invitation(db, user, invitation_id))
++    return invitation_out(work.find_invitation(db, user, work.invite(db, user, body.email, body.role)))
+ 
+ 
+ @router.post("/invitations/{invitation_id}/revoke")
+diff --git a/planboard/pages.py b/planboard/pages.py
+index 3ebc62e..51aa191 100644
+--- a/planboard/pages.py
++++ b/planboard/pages.py
+@@ -17,7 +17,7 @@ MIN_PASSWORD = 10
+ Id = Annotated[int, PathParam(ge=1, le=2**53)]
+ Text = Annotated[str, Form()]
+ NOTICES = {
+-    "created": "The project was created.", "updated": "Your changes were saved.", "archived": "The project was closed.",
++    "created": "The project was created.", "updated": "Your changes were saved.", "archived": "The project was archived.",
+     "restored": "The project was restored.", "deleted": "The project was deleted.", "task-added": "The task was added.",
+     "task-updated": "The task was updated.", "task-deleted": "The task was deleted.",
+     "invited": "The invitation was sent.", "revoked": "The invitation was revoked.", "removed": "The member was removed.",
+@@ -240,8 +240,6 @@ def members(request: Request, user: User, db: Db):
+ @router.post("/members/invite")
+ def invite(request: Request, user: Admin, db: Db, email: Text = "", role: Text = "member"):
+     try:
+-        if role == "owner" and user["role"] != "owner":
+-            raise work.WorkError("Only an owner can invite another owner.", 403)
+         work.invite(db, user, email, role)
+     except work.WorkError as e:
+         return show_members(request, user, db, email, str(e), e.status)
+diff --git a/planboard/static/app.js b/planboard/static/app.js
+index 8ca5a9b..8569fcd 100644
+--- a/planboard/static/app.js
++++ b/planboard/static/app.js
+@@ -8,11 +8,6 @@ document.querySelectorAll("textarea").forEach((area) => {
+   area.addEventListener("input", () => {
+     area.rows = Math.min(20, Math.max(4, area.value.split("\n").length));
+   });
+-  area.addEventListener("keydown", (event) => {
+-    if (event.key !== "Tab") return;
+-    event.preventDefault();
+-    if (!event.shiftKey) area.setRangeText("  ", area.selectionStart, area.selectionEnd, "end");
+-  });
+ });
+ 
+ window.addEventListener("pageshow", (event) => {
+diff --git a/planboard/templates/project.html b/planboard/templates/project.html
+index 5d0b998..a08c5ef 100644
+--- a/planboard/templates/project.html
++++ b/planboard/templates/project.html
+@@ -13,7 +13,7 @@
+   {% else %}
+   <form method="post" action="/projects/{{ p.id }}/restore"><button class="plain">Restore project</button></form>
+   {% endif %}
+-  <form method="post" action="/projects/{{ p.id }}/delete"><button class="danger">Delete project</button></form>
++  <form method="post" action="/projects/{{ p.id }}/delete" data-confirm="Delete {{ p.name }} and all its tasks? This cannot be undone."><button class="danger">Delete project</button></form>
+ </div>
+ {% endif %}
+ <h2>Tasks</h2>
+diff --git a/planboard/templates/projects.html b/planboard/templates/projects.html
+index 6f90433..f23c807 100644
+--- a/planboard/templates/projects.html
++++ b/planboard/templates/projects.html
+@@ -10,9 +10,9 @@
+   <thead><tr><th>Project</th><th>Status</th><th>Tasks done</th>{% if user.role != "member" %}<th>Actions</th>{% endif %}</tr></thead>
+   <tbody>
+   {% for p in rows %}<tr><td><a href="/projects/{{ p.id }}">{{ p.name }}</a></td>
+-    <td>{{ "active" if p.status == "active" else "inactive" }}</td><td>{{ p.done }} of {{ p.tasks }}</td>
++    <td>{{ p.status }}</td><td>{{ p.done }} of {{ p.tasks }}</td>
+     {% if user.role != "member" %}<td>
+-      {% if p.status == "active" %}<form method="post" action="/projects/{{ p.id }}/archive" data-confirm="Deactivate {{ p.name }}? You can restore it later."><button class="plain" aria-label="Deactivate {{ p.name }}">Deactivate</button></form>
++      {% if p.status == "active" %}<form method="post" action="/projects/{{ p.id }}/archive" data-confirm="Archive {{ p.name }}? You can restore it later."><button class="plain" aria-label="Archive {{ p.name }}">Archive</button></form>
+       {% else %}<form method="post" action="/projects/{{ p.id }}/restore"><button class="plain" aria-label="Restore {{ p.name }}">Restore</button></form>{% endif %}</td>{% endif %}</tr>
+   {% endfor %}
+   </tbody>
+diff --git a/planboard/work.py b/planboard/work.py
+index 076ea97..c38aa14 100644
+--- a/planboard/work.py
++++ b/planboard/work.py
+@@ -72,6 +72,8 @@ def restore(db: sqlite3.Connection, user: sqlite3.Row, project_id: int) -> None:
+     require_writable(user)
+     if find_project(db, user, project_id)["status"] == "active":
+         raise WorkError("This project is already active.")
++    db.execute("begin immediate")
++    check_project_limit(db, user)
+     db.execute("update projects set status = 'active' where id = ?", (project_id,))
+     db.commit()
+ 
+@@ -100,6 +102,7 @@ def check_assignee(db: sqlite3.Connection, user: sqlite3.Row, assignee_id: int |
+ 
+ def create_task(db: sqlite3.Connection, user: sqlite3.Row, project_id: int, title: str, estimate_hours: int,
+                 assignee_id: int | None) -> int:
++    require_writable(user)
+     if find_project(db, user, project_id)["status"] == "archived":
+         raise WorkError("This project is archived. Restore it to add tasks.")
+     check_assignee(db, user, assignee_id)
+@@ -111,9 +114,7 @@ def create_task(db: sqlite3.Connection, user: sqlite3.Row, project_id: int, titl
+ 
+ def update_task(db: sqlite3.Connection, user: sqlite3.Row, task_id: int, changes: dict) -> None:
+     require_writable(user)
+-    task = db.execute("select * from tasks where id = ?", (task_id,)).fetchone()
+-    if task is None:
+-        raise WorkError("We could not find this task.", 404)
++    task = find_task(db, user, task_id)
+     if db.execute("select status from projects where id = ?", (task["project_id"],)).fetchone()["status"] == "archived":
+         raise WorkError("This project is archived. Restore it to change tasks.")
+     if "assignee_id" in changes:
+@@ -136,14 +137,15 @@ def search(db: sqlite3.Connection, user: sqlite3.Row, text: str) -> list[sqlite3
+         return []
+     return db.execute(
+         "select t.id, t.title, t.status, p.id as project_id, p.name as project from tasks t join projects p on p.id = t.project_id "
+-        "where instr(lower(t.title), lower(?)) order by t.title limit 50", (text.strip(),)).fetchall()
++        "where p.workspace_id = ? and instr(lower(t.title), lower(?)) order by t.title limit 50",
++        (user["workspace_id"], text.strip())).fetchall()
+ 
+ 
+ def dashboard(db: sqlite3.Connection, user: sqlite3.Row) -> dict[str, int]:
+     row = db.execute(
+         "select count(*) as tasks, coalesce(sum(t.status = 'done'), 0) as done, "
+         "coalesce(sum(case when t.status != 'done' then t.estimate_hours end), 0) as hours "
+-        "from tasks t join projects p on p.id = t.project_id where p.workspace_id = ?",
++        "from tasks t join projects p on p.id = t.project_id where p.workspace_id = ? and p.status = 'active'",
+         (user["workspace_id"],)).fetchone()
+     return {"active_projects": usage(db, user["workspace_id"])["projects"], "open_tasks": row["tasks"] - row["done"],
+             "done_tasks": row["done"], "open_hours": row["hours"],
+@@ -156,26 +158,33 @@ def members(db: sqlite3.Connection, user: sqlite3.Row) -> list[sqlite3.Row]:
+                       "where m.workspace_id = ? order by u.name", (user["workspace_id"],)).fetchall()
+ 
+ 
+-def invite(db: sqlite3.Connection, user: sqlite3.Row, email: str, role: str) -> int | None:
+-    """Returns the id of the new invitation, or None when all seats of the plan are taken."""
++def invite(db: sqlite3.Connection, user: sqlite3.Row, email: str, role: str) -> int:
+     require_writable(user)
+     email = email.strip().lower()
+     if not EMAIL.fullmatch(email) or len(email) > 200:
+         raise WorkError("Enter a valid email address.", 422)
+     if role not in ROLES:
+         raise WorkError("Choose a role.", 422)
++    if role == "owner" and user["role"] != "owner":
++        raise WorkError("Only an owner can invite another owner.", 403)
++    db.execute("begin immediate")
++    problem = ""
+     if db.execute("select 1 from users u join memberships m on m.user_id = u.id where u.email = ?", (email,)).fetchone():
+-        raise WorkError("This person already has an account.")
+-    if db.execute("select 1 from invitations where workspace_id = ? and email = ? and status = 'pending'",
++        problem = "This person already has an account."
++    elif db.execute("select 1 from invitations where workspace_id = ? and email = ? and status = 'pending'",
+                     (user["workspace_id"], email)).fetchone():
+-        raise WorkError("This address already has an open invitation.")
+-    if usage(db, user["workspace_id"])["seats"] >= PLANS[user["plan"]]["seats"]:
+-        return None
+-    mail.deliver(email, f"Join {user['workspace']} on Planboard")
++        problem = "This address already has an open invitation."
++    elif usage(db, user["workspace_id"])["seats"] >= PLANS[user["plan"]]["seats"]:
++        problem = (f"All {PLANS[user['plan']]['seats']} seats of the {user['plan']} plan are taken, so nobody was invited. "
++                   "Remove a member, revoke an invitation or change the plan.")
++    if problem:
++        db.rollback()
++        raise WorkError(problem)
+     invitation_id = db.execute(
+         "insert into invitations (workspace_id, email, role, token, created_at) values (?, ?, ?, ?, ?)",
+         (user["workspace_id"], email, role, secrets.token_urlsafe(16), now())).lastrowid
+     db.commit()
++    mail.deliver(email, f"Join {user['workspace']} on Planboard")
+     return invitation_id
+ 
+ 
+@@ -200,8 +209,8 @@ def open_invitation(db: sqlite3.Connection, token: str) -> sqlite3.Row:
+                      "where i.token = ?", (token,)).fetchone()
+     if row is None:
+         raise WorkError("We could not find this invitation.", 404)
+-    if row["status"] == "accepted":
+-        raise WorkError("This invitation was already used. Ask the workspace for a new one.", 410)
++    if row["status"] != "pending":
++        raise WorkError(f"This invitation was {row['status']}. Ask the workspace for a new one.", 410)
+     require_writable(row)
+     return row
+ 
+@@ -240,6 +249,7 @@ def remove_member(db: sqlite3.Connection, user: sqlite3.Row, member_id: int) ->
+         raise WorkError("You cannot remove yourself.")
+     if target["role"] == "owner" and user["role"] != "owner":
+         raise WorkError("Only an owner can remove an owner.", 403)
++    db.execute("update tasks set assignee_id = null where assignee_id = ?", (member_id,))
+     db.execute("delete from sessions where user_id = ?", (member_id,))
+     db.execute("delete from memberships where user_id = ?", (member_id,))
+     db.commit()

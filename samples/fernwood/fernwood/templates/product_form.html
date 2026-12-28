@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% import "macros.html" as f %}
+{% set heading = "Edit " ~ p.name if p else "New product" %}
+{% block title %}{{ heading }}{% endblock %}
+{% block main %}
+<h1>{{ heading }}</h1>
+<form method="post" class="card">
+  <label for="sku">SKU</label>
+  <input id="sku" name="sku" maxlength="20" value="{{ form.sku }}" required {{ f.invalid(errors, "sku") }}>
+  {{ f.error(errors, "sku") }}
+  <label for="name">Name</label>
+  <input id="name" name="name" maxlength="100" value="{{ form.name }}" required {{ f.invalid(errors, "name") }}>
+  {{ f.error(errors, "name") }}
+  <label for="description">Description</label>
+  <textarea id="description" name="description" maxlength="1000" rows="4">{{ form.description }}</textarea>
+  <label for="price">Price in euros</label>
+  <input id="price" name="price" inputmode="decimal" value="{{ form.price }}" required {{ f.invalid(errors, "price") }}>
+  {{ f.error(errors, "price") }}
+  <label for="stock">In stock</label>
+  <input id="stock" name="stock" type="number" min="0" max="1000000" value="{{ form.stock }}" required {{ f.invalid(errors, "stock") }}>
+  {{ f.error(errors, "stock") }}
+  <button>Save</button>
+</form>
+<p><a href="/manage/products">Back to all products</a></p>
+{% endblock %}
