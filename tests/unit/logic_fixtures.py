@@ -49,7 +49,7 @@ class Warehouse:
 
     def route(self, method, parts, user, body):
         if parts == ["token"]:
-            return 200, {"token": f"tok-{body['username']}"}
+            return 200, {"token": f"token-of-{body['username']}"}
         if user is None:
             return 401, {}
         kind, rest = parts[0], parts[1:]
@@ -130,7 +130,7 @@ def _handler(app):
     class Handler(http.server.BaseHTTPRequestHandler):
         def answer(self):
             raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-            user = (self.headers.get("Authorization") or "").removeprefix("Bearer tok-") or None
+            user = (self.headers.get("Authorization") or "").removeprefix("Bearer token-of-") or None
             status, value = app.handle(self.command, self.path, user, json.loads(raw) if raw else None)
             data = b"" if value is None else json.dumps(value).encode()
             self.send_response(status)

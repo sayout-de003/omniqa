@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from omniqa_contracts.enums import Confidence as C
-from omniqa_contracts.enums import EvidenceType, ExecutionResultStatus
+from omniqa_contracts.enums import EvidenceLevel, EvidenceType, ExecutionResultStatus
 from omniqa_contracts.enums import FindingClassification as F
 from omniqa_contracts.enums import Severity as S
 from omniqa_contracts.enums import TestCategory as T
@@ -156,7 +156,9 @@ class Attempt:
 def recorded(first: Attempt | None, files: int, own_files: int, f: Finding) -> Check:
     if first is None and not files:
         if not (f.actual or f.description):
-            return Check("evidence", False, "Nothing was recorded for this finding.", "reject")
+            # A measurement of our own worker with little text is a weak record. Only a model's claim is nothing without one.
+            claim = f.evidence_level == EvidenceLevel.AI_INTERPRETATION
+            return Check("evidence", False, "Nothing was recorded for this finding.", "reject" if claim else "doubt")
         return Check("evidence", None, "No file is attached. The finding rests on the values that the check recorded.")
     if files and not own_files:
         return Check("evidence", None, "The attached files are from earlier runs. This run only recorded values.")

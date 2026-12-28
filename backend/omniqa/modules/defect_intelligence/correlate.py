@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
-from omniqa_contracts.discovery import AnalysisBundle, RouteInfo, SourceRef, SymbolInfo
+from omniqa_contracts.discovery import AnalysisBundle, RouteInfo, SourceRef, SymbolInfo, UiElement
 from omniqa_contracts.enums import Confidence as C
 from omniqa_contracts.enums import EvidenceLevel as E
 
@@ -98,6 +98,50 @@ class SourceIndex:
         return (routes[hit[0]], hit[1]) if hit else None
 
 
+    def elements(self, wanted: dict[str, str], page_route: str | None) -> list[UiElement]:
+        """Where a control of a page is written. Nothing when several places fit equally well."""
+        found = [e for e in self.bundle.elements if _fits(e, wanted)]
+        if len({e.path for e in found}) > 1 and page_route:  # the page's own handler names its template
+            hit = self.route("GET", page_route)
+            handler = self.symbols.get(hit[0].handler or "") if hit else None
+            code = (handler.ref.excerpt if handler else hit[0].ref.excerpt if hit else "") or ""
+            found = [e for e in found if e.path.rsplit("/", 1)[-1] in code]
+        return found if len({e.path for e in found}) == 1 and len(found) <= 2 else []
+
+
+_TAGS = {"button": {"button", "input", "a"}, "link": {"a"}, "textbox": {"input", "textarea"}, "combobox": {"select", "input"}, "img": {"img"}}
+
+
+def _fits(e: UiElement, wanted: dict[str, str]) -> bool:
+    """`wanted`: tag or role, and name, id, field or test_id. Every literal attribute that both sides know has to agree."""
+    if wanted.get("tag") and e.tag != wanted["tag"]:
+        return False
+    if wanted.get("role") in _TAGS and e.tag not in _TAGS[wanted["role"]]:
+        return False
+    pairs = [(wanted[k], e.attributes.get(a, "")) for k, a in (("test_id", "data-testid"), ("id", "id"), ("field", "name")) if wanted.get(k)]
+    known = [(a, b) for a, b in pairs if b]
+    if known:
+        return all(a == b for a, b in known)
+    name = " ".join(wanted.get("name", "").split()).casefold()
+    return not pairs and bool(name) and name in {x.casefold() for x in (e.text, e.attributes.get("aria-label", ""), e.attributes.get("placeholder", "")) if x}
+
+
+def element_of(target: Any = None, html: str = "") -> dict[str, str]:
+    """What identifies an element, from a locator or from the tag as the browser shows it."""
+    if html and (tag := re.match(r"\s*<([a-z]+)\b([^>]*)>([^<]*)", html, re.I)):
+        a = {k.lower(): v for k, v in re.findall(r"([\w-]+)=\"([^\"]*)\"", tag[2])}
+        found = {"id": a.get("id", ""), "field": a.get("name", ""), "test_id": a.get("data-testid", ""),
+                 "name": a.get("aria-label") or tag[3].strip() or a.get("placeholder", "")}
+        return {"tag": tag[1].lower()} | {k: v for k, v in found.items() if v} if any(found.values()) else {}
+    if target is None:
+        return {}
+    css = target.css or ""
+    own_id, field_ = re.fullmatch(r"\w*#([\w-]+)", css), re.fullmatch(r"\w*\[name=['\"]?([\w.\[\]-]+?)['\"]?\]", css)
+    found = {"role": target.role, "test_id": target.test_id, "id": own_id[1] if own_id else "", "field": field_[1] if field_ else "",
+             "name": target.name or target.label or target.text}
+    return {k: v for k, v in found.items() if v}
+
+
 def _signs_in(path: str) -> bool:
     return area(path)[0] == "auth.login"
 
@@ -108,7 +152,8 @@ def _route_ref(index: SourceIndex, r: RouteInfo) -> SourceRef:
 
 
 def correlate(index: SourceIndex | None, *, failed_requests: Iterable[dict[str, Any]] = (), console_errors: Iterable[str] = (),
-              requests: Iterable[dict[str, Any]] = (), access_failure: bool = False, page_route: str | None = None) -> Correlation:
+              requests: Iterable[dict[str, Any]] = (), access_failure: bool = False, page_route: str | None = None,
+              element: dict[str, str] | None = None) -> Correlation:
     out = Correlation()
     failed, console = list(failed_requests), list(console_errors)
     seen: set[tuple[str, int]] = set()
@@ -160,7 +205,14 @@ def correlate(index: SourceIndex | None, *, failed_requests: Iterable[dict[str, 
             if callee:
                 add(callee.ref.model_copy(update={"symbol": callee.name}), f"Called by {ref.symbol}", C.LOW, E.CORRELATED)
 
-    # 3. No request failed: the page that showed the failure, then the routes that the scenario used, writes first.
+    # 3. The fault is in an element of the page: where it is written. The code that only fills the page is no suspect then.
+    if element and not out.locations and not failed and (written := index.elements(element, page_route)):
+        for e in written:
+            add(SourceRef(path=e.path, line_start=e.line_start, line_end=e.line_end, excerpt=f"<{e.tag}> {e.text}".strip()),
+                "The element is written here", C.HIGH if len(written) == 1 else C.MEDIUM, E.CORRELATED)
+        return out
+
+    # 4. No request failed: the page that showed the failure, then the routes that the scenario used, writes first.
     used = [(str(r.get("method") or "GET"), str(r.get("route") or "")) for r in requests]
     if not page_route or not _signs_in(page_route):  # signing in was only the way there
         used = [x for x in used if not _signs_in(x[1])]

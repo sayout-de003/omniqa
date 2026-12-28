@@ -253,7 +253,15 @@ class Maker:
         self.count += 1
         tag = "" if self.count == 1 else f"-{self.count}"
         wanted = {field_name(k): v for k, v in (values or {}).items()}
-        return self._fill(op.doc.inline(op.body), op.doc.example(op.body), op, parents, wanted, tag)
+        return self._fill(op.doc.inline(op.body), self._example(op), op, parents, wanted, tag)
+
+    @staticmethod
+    def _example(op: Op) -> Any:
+        """The required fields, and an optional name by which people recognise the record."""
+        small, full = op.doc.least(op.body), op.doc.example(op.body)
+        if op.method != "POST" or not isinstance(small, dict) or not isinstance(full, dict):
+            return full
+        return {k: v for k, v in full.items() if k in small or re.search(r"(^|_)(name|title|subject|label)$", field_name(k))}
 
     def _fill(self, schema: Any, value: Any, op: Op, parents: list[Made], values: dict[str, Any], tag: str) -> Any:
         s = core(schema)[0]

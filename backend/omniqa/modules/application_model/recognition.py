@@ -130,6 +130,12 @@ def recognize(signals: Iterable[Signal]) -> Match:
     match = Match(scores={k: v for k, v in ranked if v})
     if top < MIN_SCORE or len(hits[best]) < MIN_TERMS or strong.get(best, 0) < MIN_STRONG or top - second < LEAD or top < RATIO * second:
         return match
+    # Another kind with enough strong words of its own: a shop that also sells courses is not simply a shop.
+    mine = {term for weight, term, _ in hits[best]}
+    for key, score in ranked[1:]:
+        own = {t for t in domains()[key].strong if t not in mine and any(t == term for _, term, _ in hits[key])}
+        if score >= MIN_SCORE and len(hits[key]) >= MIN_TERMS and len(own) > MIN_STRONG:
+            return match
     match.domain = best
     match.confidence = "high" if top >= 2 * MIN_SCORE and top >= 2 * second and strong[best] >= 4 else "medium"
     match.basis = [f"'{term}' in {where}" for _, term, where in hits[best][:8]]

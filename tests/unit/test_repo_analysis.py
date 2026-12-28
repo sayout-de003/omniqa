@@ -322,3 +322,17 @@ def test_links_large_and_ignored_files_are_not_read(repo, tmp_path):
     b = repo({"ok.py": "x = 1\n", "node_modules/p/i.js": "function hidden() {}\n", "big.py": "x = 1\n" * 200_000})
     assert [f["path"] for f in b.files] == ["ok.py"]
     assert any("big.py was skipped" in u for u in b.unresolved)
+
+
+def test_controls_are_found_in_templates_and_components(repo):
+    b = repo({"web/list.html": """
+        <h1>Items</h1>
+        <button id="export"
+                class="{% if x > 1 %}big{% endif %}">Export</button>
+        <a href="/x">{{ name }}</a>
+        """, "src/Save.jsx": "export const Save = () => <button onClick={() => save()} aria-label=\"Save it\">Save</button>;\n",
+        "bad.html": "<button " + "{% " * 5000})
+    found = {(e.path, e.text or e.attributes.get("id")): e for e in b.elements}
+    export = found["web/list.html", "Export"]
+    assert (export.line_start, export.line_end, export.attributes) == (2, 3, {"id": "export"})
+    assert found["src/Save.jsx", "Save"].attributes == {"aria-label": "Save it"} and len(b.elements) == 2

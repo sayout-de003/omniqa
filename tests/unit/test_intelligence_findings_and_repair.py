@@ -2,9 +2,9 @@ import sys
 from pathlib import Path
 
 import pytest
-from omniqa_contracts.discovery import Observation, RouteInfo
+from omniqa_contracts.discovery import Observation, RouteInfo, UiElement
 from omniqa_contracts.protocol import AssertionResult, RepairVerifyResult, ScenarioResult
-from omniqa_contracts.scenario import Assertion
+from omniqa_contracts.scenario import Assertion, Target
 
 sys.path.insert(0, str(Path(__file__).parent))
 from intelligence_fixtures import analysis  # noqa: E402
@@ -17,7 +17,7 @@ from omniqa.modules.defect_intelligence.classify import (  # noqa: E402
     judge_observation,
     scenario_finding_key,
 )
-from omniqa.modules.defect_intelligence.correlate import SourceIndex, correlate, frames  # noqa: E402
+from omniqa.modules.defect_intelligence.correlate import SourceIndex, correlate, element_of, frames  # noqa: E402
 from omniqa.modules.defect_intelligence.service import observation_key  # noqa: E402
 from omniqa.modules.repair.drafting import to_patch  # noqa: E402
 from omniqa.modules.repair.review import parse, review  # noqa: E402
@@ -195,3 +195,20 @@ def test_drafts_outside_their_limits_are_refused(bad):
 ])
 def test_verification_verdict(result, ok):
     assert evaluate(RepairVerifyResult(**result))[0] is ok
+
+
+def test_a_faulty_element_is_found_in_its_template():
+    a = analysis()
+    a.elements = [UiElement(path="web/list.html", line_start=12, line_end=12, tag="button", text="Export"),
+                  UiElement(path="web/edit.html", line_start=30, line_end=31, tag="input", attributes={"name": "price"}),
+                  UiElement(path="web/new.html", line_start=8, line_end=8, tag="input", attributes={"name": "price"})]
+    index = SourceIndex(a)
+    used = [{"method": "GET", "route": "/admin/users"}]
+    dead = correlate(index, requests=used, page_route="/admin/users", element=element_of(Target(role="button", name="Export")))
+    assert [(x.ref.path, x.ref.line_start) for x in dead.locations] == [("web/list.html", 12)]
+    unclear = correlate(index, requests=used, page_route="/admin/users", element=element_of(html='<input type="text" name="price">'))
+    assert "web/edit.html" not in [x.ref.path for x in unclear.locations]  # two templates fit, so none is named
+    a.symbols[1].ref.excerpt = 'return render("edit.html")'
+    clear = correlate(index, requests=used, page_route="/admin/users", element=element_of(html='<input type="text" name="price">'))
+    assert [x.ref.path for x in clear.locations] == ["web/edit.html"]
+    assert element_of(html="<div>") == {} and element_of(None) == {}

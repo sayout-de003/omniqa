@@ -2,13 +2,16 @@
 
 import re
 
-from omniqa_contracts.discovery import ApiCall, ModelInfo, SourceRef
+from omniqa_contracts.discovery import ApiCall, ModelInfo, SourceRef, UiElement
 
 from .index import Repo, SourceFile
 from .languages import JS
 from .python_code import clean_path
 
 _TABLE = re.compile(r"create\s+table\s+(?:if\s+not\s+exists\s+)?[\"`\[]?(?:\w+[\"`\]]?\.[\"`\[]?)?(\w+)[\"`\]]?\s*\(", re.I)
+_ELEMENT = re.compile(r"<(button|a|input|select|textarea|form|img|label)(?=[\s/>])", re.I)
+_ATTRIBUTE = re.compile(r"(?<![\w:-])(id|name|type|aria-label|placeholder|data-testid)\s*=\s*(['\"])([^'\"{}<>]{1,200})\2")
+MAX_ELEMENTS = 20_000
 _FORM = re.compile(r"<form\b([^>]*)>", re.I)
 
 
@@ -118,6 +121,42 @@ def models(repo: Repo) -> list[ModelInfo]:
             out += _sql(f)
         elif f.language in JS:
             out += _js(f)
+    return out
+
+
+def _tag_end(text: str, start: int, limit: int = 3000) -> int | None:
+    """Index of the > that closes a tag. One inside quotes or braces, as in onClick={() => go()}, does not."""
+    quote, depth = "", 0
+    for i in range(start, min(len(text), start + limit)):
+        c = text[i]
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "\"'":
+            quote = c
+        elif c in "{}":
+            depth += 1 if c == "{" else -1
+        elif depth <= 0 and c in "<>":
+            return i if c == ">" else None
+    return None
+
+
+def elements(repo: Repo) -> list[UiElement]:
+    """Controls in templates and components, found by their text. What a program puts together is left out."""
+    out = []
+    for f in repo.of("html", "php", "vue", "svelte", "javascript", "tsx"):
+        if f.language == "javascript" and not f.path.endswith((".jsx", ".js")):
+            continue
+        for m in _ELEMENT.finditer(f.text):
+            end = _tag_end(f.text, m.end())
+            if end is None or len(out) >= MAX_ELEMENTS:
+                continue
+            attrs = {k: v for k, _, v in _ATTRIBUTE.findall(f.text[m.end():end])}
+            text = f.text[end + 1 : end + 201].split("<")[0]
+            text = "" if re.search(r"[{}]", text) else " ".join(text.split())
+            if attrs or text:
+                first = f.text.count("\n", 0, m.start()) + 1
+                out.append(UiElement(path=f.path, line_start=first, line_end=first + f.text.count("\n", m.start(), end), tag=m[1].lower(),
+                                     text=text, attributes=attrs))
     return out
 
 

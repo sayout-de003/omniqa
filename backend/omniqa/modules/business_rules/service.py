@@ -156,11 +156,18 @@ def _weight(r: BusinessRule) -> int:
     return 2 if decided(r) else 1 if r.provenance in BINDING else 0
 
 
+def _refused(rows: list[BusinessRule]) -> tuple[dict[str, str], set[str]]:
+    """(what each rule says, what a person rejected). A rejected claim does not come back through another place in the code."""
+    said = {r.id: definitions.canonical(definitions.parse(r.definition)) + (r.statement if r.kind == "statement" else "") for r in rows}
+    return said, {said[r.id] for r in rows if r.status == "rejected"} - {said[r.id] for r in rows if r.status == "confirmed"}
+
+
 def find_conflicts(db: Session, project_id: str) -> None:
     """Fills `conflicts`. Nothing is chosen between equals: both carry it. A form that takes less or more than the code allows is a
     question about the form, so the weaker claim carries the conflict and the stronger one shows it as `disputed_by`."""
     rows = _rows(db, project_id)
-    active = [(r, definitions.parse(r.definition)) for r in rows if r.status not in CLOSED]
+    said, refused = _refused(rows)
+    active = [(r, definitions.parse(r.definition)) for r in rows if r.status not in CLOSED and said[r.id] not in refused]
     found: dict[str, set[str]] = defaultdict(set)
     groups: dict[tuple[str, str], list[tuple[BusinessRule, Any]]] = defaultdict(list)
     for r, d in active:
@@ -188,8 +195,7 @@ def usable(db: Session, project_id: str, *, feature_ids: Iterable[str] | None = 
     """Rules that tests may use, each statement once and from its strongest origin. Look at `is_binding` before calling a violation a
     defect. A claim that a person rejected is not used, wherever else it was read."""
     rows = _rows(db, project_id)
-    said = {r.id: definitions.canonical(definitions.parse(r.definition)) + (r.statement if r.kind == "statement" else "") for r in rows}
-    refused = {said[r.id] for r in rows if r.status == "rejected"} - {said[r.id] for r in rows if r.status == "confirmed"}
+    said, refused = _refused(rows)
     wanted = None if feature_ids is None else set(feature_ids)
     best: dict[str, BusinessRule] = {}
     for r in sorted(rows, key=lambda r: (_ORDER.index(Provenance(r.provenance)), bool(r.conflicts), r.id)):

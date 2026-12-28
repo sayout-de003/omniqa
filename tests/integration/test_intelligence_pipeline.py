@@ -155,6 +155,11 @@ def test_selection_respects_policy_and_says_what_it_left_out(org):
         env.is_production = False
         assert len(scenarios.select_for_run(db, run_id)) > len(picked)
 
+        # An environment that allows destructive tests has approved them, exactly as when the job is sent out.
+        without = scenarios.select_for_run(db, run_id)
+        env.allow_destructive = True
+        assert set(without) < set(scenarios.select_for_run(db, run_id))
+
 
 def test_failure_becomes_a_confirmed_bug_only_after_it_is_reproduced(org, client):
     with tenant_session(org.org_id) as db:

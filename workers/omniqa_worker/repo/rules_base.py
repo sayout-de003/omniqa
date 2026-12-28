@@ -116,9 +116,9 @@ class Facts:
         self.top: dict[str, list] = {}
         self.functions: list[Function] = []
         for p, t in list(self.py_files.items()):
-            self._read(repo.files[p], lambda f, t=t: (py_block(t.body), py_functions(f, t)))
+            self._parse_file(repo.files[p], lambda f, t=t: (py_block(t.body), py_functions(f, t)))
         for f in self.js_files:
-            self._read(f, lambda f: (js_toplevel(f), js_functions(f)))
+            self._parse_file(f, lambda f: (js_toplevel(f), js_functions(f)))
         self.py_files = {p: t for p, t in self.py_files.items() if p in self.top}
         self.js_files = [f for f in self.js_files if f.path in self.top]
         self.classes: dict[str, list[tuple[SourceFile, ast.ClassDef]]] = {}
@@ -133,7 +133,7 @@ class Facts:
         self.entities -= GENERIC | {""}
         self._constants()
 
-    def _read(self, f: SourceFile, parse) -> None:
+    def _parse_file(self, f: SourceFile, parse) -> None:
         try:
             top, functions = parse(f)
         except RecursionError:

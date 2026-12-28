@@ -277,7 +277,9 @@ def _blocked(run: TestRun, env: Environment, project: Project, s: Scenario, spec
         return "observe_only"
     if spec.mutates_state and env.is_production and not run.approved_by:
         return "production_needs_approval"
-    if spec.destructive and not (env.allow_destructive and run.approved_by):
+    from ..jobs.service import effective_permissions
+
+    if spec.destructive and not effective_permissions(env, run)[0]:  # the same rule as when the job is sent out
         return "destructive_needs_approval"
     urls = [getattr(x.do, "url", "") for x in spec.steps if getattr(x.do, "url", "")]
     if routes and any(p in u or match(u, [p]) == (p, True) for u in urls for p in routes):

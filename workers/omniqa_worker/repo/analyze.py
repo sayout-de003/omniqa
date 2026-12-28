@@ -111,6 +111,6 @@ def analyze_tree(root: Path, *, commit_sha: str | None = None, branch: str | Non
         symbols=symbols[:MAX_SYMBOLS], imports=imports, routes=routes,
         api_calls=[*js.api_calls, *(c for x in others for c in getattr(x, "api_calls", ())), *schemas_code.form_targets(repo)],
         models=models, rules=[r.model_dump(mode="json") for r in business],
-        components=js.components, tests=[t for x in (py, js, *others) for t in x.tests],
+        components=js.components, elements=schemas_code.elements(repo), tests=[t for x in (py, js, *others) for t in x.tests],
         static_issues=flow.combine(py.issues + js.issues, list(report.found.values())) + _secret_issues(repo) + _guard_issues(routes),
         config_keys=manifests.config_keys(repo), unresolved=repo.notes())

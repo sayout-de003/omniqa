@@ -63,7 +63,12 @@ class Doc:
             return {"anyOf": [out, {"type": "null"}]}
         return out
 
-    def example(self, schema: Any, name: str = "", depth: int = 0) -> Any:
+    def least(self, schema: Any) -> Any:
+        """The smallest valid example. For a record that a test only needs: a defect in an optional field would otherwise
+        stop every such test, and hide what they look for."""
+        return self.example(schema, least=True) or self.example(schema)
+
+    def example(self, schema: Any, name: str = "", depth: int = 0, least: bool = False) -> Any:
         s = self.deref(schema)
         if not isinstance(s, dict) or depth > 6:
             return None
@@ -83,16 +88,16 @@ class Doc:
         for k in ("oneOf", "anyOf"):
             if s.get(k):
                 real = [x for x in s[k] if self.deref(x).get("type") != "null"]
-                return self.example(real[0], name, depth + 1) if real else None
+                return self.example(real[0], name, depth + 1, least) if real else None
         kind = s.get("type")
         if isinstance(kind, list):
             kind = next((x for x in kind if x != "null"), None)
         if kind == "object" or "properties" in s:
             need = set(s.get("required") or [])
-            return {n: self.example(p, n, depth + 1) for n, p in (s.get("properties") or {}).items()
-                    if n in need or (self.deref(p).get("type") in ("string", "integer", "number") and not self.deref(p).get("readOnly"))}
+            return {n: self.example(p, n, depth + 1, least) for n, p in (s.get("properties") or {}).items()
+                    if n in need or (not least and self.deref(p).get("type") in ("string", "integer", "number") and not self.deref(p).get("readOnly"))}
         if kind == "array":
-            return [self.example(s.get("items") or {}, name, depth + 1)] if s.get("minItems") else []
+            return [self.example(s.get("items") or {}, name, depth + 1, least)] if s.get("minItems") else []
         if kind in ("integer", "number"):
             lo = s.get("minimum", 1)
             if isinstance(s.get("exclusiveMinimum"), (int, float)) and not isinstance(s.get("exclusiveMinimum"), bool):
@@ -227,6 +232,14 @@ def _operation(op: Op, role: str | None, ordinary: list[str]) -> Iterator[Scenar
                    [request("POST", op.url, "Send a valid request", no_5xx(), check(
                        "http_status", "The request is accepted", severity=S.MEDIUM, one_of=op.ok()[0]), json_body=body, auth_role=role), *answer],
                    priority=2, risk=S.HIGH, mutates_state=True, **common)
+        small = op.doc.least(op.body)
+        if small != body and isinstance(small, dict):
+            left_out = sorted(set(body) - set(small))
+            yield spec(f"{key}.required_only", f"{op.name} works without {', '.join(left_out)[:120]}", T.API,
+                       [request("POST", op.url, "Send only the required fields", no_5xx(), check(
+                           "http_status", "The other fields are optional, so the request is accepted", severity=S.MEDIUM,
+                           one_of=op.ok()[0]), json_body=small, auth_role=role)],
+                       priority=2, risk=S.HIGH, mutates_state=True, **common)
     if op.body and op.plain:
         yield from _body_cases(op, body, role, key, common)
 
@@ -329,9 +342,12 @@ def _lifecycle(create: Op, ops: dict[str, Op], f: "Facts", ordinary: list[str]) 
     offer = of_endpoint("POST", create.path)
     common: dict[str, Any] = {"adapter": "api", "feature_key": offer.key if offer else area(create.path)[0], "user_role": role, "mutates_state": True, "priority": 1, "risk": S.HIGH}
     key, name = f"api.{create.path}", area(create.path)[1]
-    made = [request("POST", create.url, "Create a record", no_5xx(S.CRITICAL), check(
-                "http_status", "The record is created", severity=S.HIGH, one_of=codes or [200, 201]), json_body=body, auth_role=role),
-            Step(title="Keep its id", do=Extract(var="id", source="json", expression=id_field))]
+    def create_with(sent: Any) -> list[Step]:
+        return [request("POST", create.url, "Create a record", no_5xx(S.CRITICAL), check(
+                    "http_status", "The record is created", severity=S.HIGH, one_of=codes or [200, 201]), json_body=sent, auth_role=role),
+                Step(title="Keep its id", do=Extract(var="id", source="json", expression=id_field))]
+
+    full, made = create_with(body), create_with(create.doc.least(create.body))
     delete = ops.get(f"DELETE {item}")
     clean = [request("DELETE", url, "Remove the record", auth_role=role)] if delete else []
     returned = set(create.doc.inline(ops[f"GET {item}"].ok()[1] or {}).get("properties") or {})
@@ -339,7 +355,7 @@ def _lifecycle(create: Op, ops: dict[str, Op], f: "Facts", ordinary: list[str]) 
             for k, v in body.items() if k in returned and isinstance(v, (str, int, float)) and not isinstance(v, bool) and "password" not in k.lower()]
     found = check("http_status", "The record is returned", "specified", S.HIGH, one_of=[200])
     yield spec(f"{key}.create_read", f"{name} API: a new record can be read back unchanged", T.DATA_INTEGRITY,
-               [*made, request("GET", url, "Read it", found, *same, auth_role=role)], cleanup=clean, **common)
+               [*full, request("GET", url, "Read it", found, *same, auth_role=role)], cleanup=clean, **common)
     change = ops.get(f"PATCH {item}") or ops.get(f"PUT {item}")
     if change and change.body:
         new = change.doc.example(change.body)
@@ -362,5 +378,5 @@ def _lifecycle(create: Op, ops: dict[str, Op], f: "Facts", ordinary: list[str]) 
     unique = [k for k in body if re.search(r"email|username|sku|slug", k, re.I)]
     if unique:
         yield spec(f"{key}.duplicate", f"{name} API: a duplicate {unique[0]} is rejected", T.DATA_INTEGRITY,
-                   [*made, request("POST", create.url, "Create the same record again", no_5xx(), check(
+                   [*full, request("POST", create.url, "Create the same record again", no_5xx(), check(
                        "http_status", "The duplicate is rejected", severity=S.HIGH, one_of=[400, 409, 422]), json_body=body, auth_role=role)], cleanup=clean, **common)

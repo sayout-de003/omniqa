@@ -11,7 +11,8 @@ from dataclasses import dataclass, field
 from omniqa_contracts.discovery import ControlInfo, DiscoveryBundle, FormInfo, Observation, PageState
 from omniqa_contracts.enums import Severity as S
 from omniqa_contracts.enums import TestCategory as T
-from omniqa_contracts.scenario import FindRecord, Reload, ScenarioSpec, Step, Target, Upload
+from omniqa_contracts.outside import moves_money, sends_message
+from omniqa_contracts.scenario import FindRecord, Reload, ScenarioSpec, Step, Target, Upload, WaitFor
 
 from ..knowledge_graph.capabilities import of_control, of_form, single_object
 from ..knowledge_graph.paths import area, is_admin, match, segments
@@ -355,6 +356,55 @@ def _record_scenarios(f: Facts, p: PageState, form: FormInfo, shown, prefix: str
                            "text_visible", "The record is found", severity=S.LOW, value=value))], priority=4, risk=S.LOW, **searching)
 
 
+def _record_buttons(f: Facts, home: str, create_route: str) -> Iterator[tuple[PageState, ControlInfo, str, str]]:
+    """(page, button, feature, role) for buttons that act on one record: "Ship order", "Archive". Every recorded state of the
+    page counts, because another role may see other buttons."""
+    done = set()
+    for p in f.bundle.pages:
+        if area(p.route)[0] != home or not p.route.rstrip("/").endswith("}") or (p.status or 200) >= 400:
+            continue
+        able = [r for r in p.roles if r in f.roles and r in f.reached[create_route]]
+        role = next((r for r in able if r not in f.admins), able[0] if able else None)
+        alone = [form.submit for form in p.forms if form.submit and all(c.input_type == "hidden" for c in form.fields)]
+        for c in [*p.controls, *alone]:
+            offer = of_control(c, p.route) if c.kind == "button" and not c.disabled else None
+            if role is None or offer is None or not offer.key.startswith(f"{home}.") or offer.key in done:
+                continue
+            verb, address = offer.key.removeprefix(f"{home}."), "/" + slug(c.name)
+            if verb in ("create", "edit", "delete", "search", "upload") or sends_message("POST", address) or moves_money("POST", address):
+                continue
+            done.add(offer.key)
+            yield p, c, offer.key, role
+
+
+def action_scenarios(f: Facts) -> Iterator[ScenarioSpec]:
+    """Presses each such button on a record that the scenario created, so nothing that already existed is touched."""
+    seen = set()
+    for p in f.pages:
+        home = area(p.route)[0]
+        form = next((x for x in p.forms if x.purpose == "create" and x.submit), None)
+        if form is None or home in seen or not f.usable(p):
+            continue
+        seen.add(home)
+        shown, listed = _shown_text(form), _listing(f, p)
+        for page, c, feature, role in _record_buttons(f, home, p.route):
+            steps = [login(role), go(p.url), *fill_form(form), submit(form, no_5xx(S.CRITICAL), accepted(form))]
+            if shown and listed:
+                steps.append(_locate(f, listed, shown[1], valid_value(shown[1]), "Open the new record", check(
+                    "record_found", "The new record can be found", severity=S.HIGH), open=True).model_copy(update={"setup": True}))
+            # Without a name to look for, only an application that opens the new record itself can be tested here.
+            steps.append(Step(title="The record is open", do=WaitFor(milliseconds=0), setup=True, assertions=[
+                check("element_visible", f"{c.name} is offered", target=c.target)]))
+            common = {"feature_key": feature, "user_role": role, "mutates_state": True, "destructive": c.destructive_hint}
+            key, label = f"action.{page.route}.{slug(c.name)}", f"{c.name} on {page.route}"
+            yield spec(f"{key}.works", f"{label} works on a new record", T.FUNCTIONAL,
+                       [*steps, click(c.target, f"Use {c.name}", no_5xx(S.CRITICAL), no_js_error(), check(
+                           "state_changed", "The page shows that something happened", severity=S.MEDIUM)),
+                        click_reload(no_5xx(S.HIGH), no_js_error())], priority=1, risk=S.HIGH, **common)
+            yield spec(f"{key}.twice", f"{label} survives a double click", T.RELIABILITY,
+                       [*steps, click(c.target, f"Use {c.name} twice", no_5xx(S.HIGH), no_js_error(), count=2)], priority=3, risk=S.MEDIUM, **common)
+
+
 def _upload(f: Facts, p: PageState, form: FormInfo, i: int, c: ControlInfo, prefix: str, common: dict) -> Iterator[ScenarioSpec]:
 
     begin = start(f, p)
@@ -550,7 +600,7 @@ def generate(bundle: DiscoveryBundle, source_routes: list[SourceRoute] | None = 
     out: dict[str, ScenarioSpec] = {}
     bodies = set()
     observed = (s for o in bundle.observations if (s := observation_scenario(o)))
-    for group in (observed, access_scenarios(facts), form_scenarios(facts), page_scenarios(facts),
+    for group in (observed, access_scenarios(facts), form_scenarios(facts), action_scenarios(facts), page_scenarios(facts),
                   openapi_scenarios(facts), graphql_scenarios(facts), download_scenarios(facts), observed_api_scenarios(facts)):
         for s in group:
             body = (s.user_role, tuple(x.model_dump_json(exclude={"title"}) for x in s.steps))

@@ -125,6 +125,17 @@ class SourceRef(BaseModel):
     excerpt: str | None = None
 
 
+class UiElement(BaseModel):
+    """A control or form as it is written in a template or component."""
+
+    path: str
+    line_start: int
+    line_end: int
+    tag: str
+    text: str = ""
+    attributes: dict[str, str] = Field({}, description="id, name, type, aria-label, placeholder, data-testid; literal values only")
+
+
 class SymbolInfo(BaseModel):
     id: str = Field(description="path::qualified_name")
     name: str
@@ -190,6 +201,7 @@ class AnalysisBundle(BaseModel):
     api_calls: list[ApiCall] = []
     models: list[ModelInfo] = []
     components: list[SymbolInfo] = []
+    elements: list[UiElement] = []
     tests: list[TestInfo] = []
     static_issues: list[StaticIssue] = []
     rules: list[dict[str, Any]] = Field([], description="quality.SourceRule")

@@ -6,7 +6,7 @@ from omniqa_contracts.enums import Severity
 from omniqa_contracts.scenario import HttpRequest, Login, Target
 
 sys.path.insert(0, str(Path(__file__).parent))
-from intelligence_fixtures import OPENAPI, discovery, field, form, observation  # noqa: E402
+from intelligence_fixtures import OPENAPI, button, discovery, field, form, observation  # noqa: E402
 from omniqa.agents.contracts import ProposedCheck, ProposedScenario, ProposedStep, ScenarioProposals  # noqa: E402
 from omniqa.modules.scenarios.build import valid_value  # noqa: E402
 from omniqa.modules.scenarios.generators import Facts, SourceRoute, generate  # noqa: E402
@@ -138,3 +138,22 @@ def test_a_destructive_control_overrides_the_models_own_flag():
     cid = next(k for k, (c, _) in inv.controls.items() if c.destructive_hint)
     steps = [ProposedStep(title="Open", action="open_page", ref="p2", value=""), ProposedStep(title="Go", action="click", ref=cid, value="")]
     assert inv.build(proposal(steps=steps, deletes_data=False)).destructive
+
+
+def test_buttons_of_every_role_are_tried_on_a_record_of_their_own():
+    b = discovery()
+    page = b.pages[1].model_copy(update={"key": "one", "url": "https://shop.example.com/gadgets/7", "route": "/gadgets/{id}", "forms": [],
+                                         "roles": ["member"], "controls": [button("Archive gadget"), button("Send gadget"), button("Cancel")]})
+    b.pages += [page, page.model_copy(update={"key": "one-admin", "roles": ["admin"], "controls": [button("Ship gadget"), button("Archive gadget")]})]
+    found = {s.key: s for s in generate(b)}
+    archive, ship = found["action./gadgets/{id}.archive-gadget.works"], found["action./gadgets/{id}.ship-gadget.works"]
+    assert (archive.user_role, ship.user_role) == ("member", "admin") and archive.feature_key.endswith("gadget.archive")
+    assert [s.setup for s in archive.steps[-4:]] == [True, True, False, False] and archive.steps[1].do.url.endswith("/gadgets/new")
+    assert not any(k.startswith("action.") and ("send" in k or "cancel" in k) for k in found)  # one may reach people, one closes a form
+
+
+def test_a_record_that_is_only_needed_has_the_required_fields_only():
+    found = {s.key: s for s in generate(discovery(openapi=OPENAPI))}
+    assert set(found["api./notes.create_read"].steps[0].do.json_body) == {"title", "amount"}
+    assert set(found["api./notes.delete"].steps[0].do.json_body) == {"title"}
+    assert set(found["api.POST /notes.required_only"].steps[0].do.json_body) == {"title"}

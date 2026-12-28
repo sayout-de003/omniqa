@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
@@ -13,7 +14,7 @@ from omniqa_contracts.enums import (
     VerificationStatus,
 )
 from omniqa_contracts.protocol import ScenarioResult
-from omniqa_contracts.scenario import Navigate, ScenarioSpec
+from omniqa_contracts.scenario import Click, Navigate, ScenarioSpec
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -32,7 +33,7 @@ from ...db.models import (
     TestRun,
 )
 from . import classify, counting
-from .correlate import Correlation, SourceIndex, correlate, reported
+from .correlate import Correlation, SourceIndex, correlate, element_of, reported
 from .verify import RunFacts, ask_for_opinion, verify
 
 R = ExecutionResultStatus
@@ -162,6 +163,14 @@ def observation_key(o: Observation) -> str:
     return f"obs:{o.key}"
 
 
+def _element_of(o: Observation) -> dict[str, str]:
+    """The element that an observation is about. Low contrast comes from a style, so its element is not the place."""
+    if o.kind == "axe_violation" and "contrast" not in str(o.data.get("rule") or ""):
+        tag = re.search(r"for example (<[^>]*>[^<.]*)", o.detail)
+        return element_of(html=tag[1]) if tag else {}
+    return element_of(o.target) if o.kind == "dead_control" else {}
+
+
 def process_observations(db: Session, run_id: str, observations: list[Observation]) -> list[str]:
     run = _run(db, run_id)
     index = source_index(db, run.project_id) if observations else None
@@ -169,7 +178,8 @@ def process_observations(db: Session, run_id: str, observations: list[Observatio
     for o in observations:
         failed = [{"method": o.data.get("method"), "route": o.data.get("route"), "url": o.data.get("url"), "status": o.data.get("status"),
                    "body": o.data.get("body") or o.data.get("body_excerpt")}] if o.kind == "server_error" else []
-        c = correlate(index, failed_requests=failed, console_errors=[o.detail, str(o.data.get("stack") or "")] if o.kind == "js_exception" else [])
+        c = correlate(index, failed_requests=failed, console_errors=[o.detail, str(o.data.get("stack") or "")] if o.kind == "js_exception" else [],
+                      element=_element_of(o), page_route=(urlsplit(o.page_url).path or None) if _element_of(o) else None)
         claimed, feature_id = str(o.data.get("classification") or ""), _feature_for(db, run.project_id, o.page_url)
         verdict = classify.judge_observation(o.kind, o.severity, o.evidence_level, o.data.get("confidence"), claimed)
         f, fresh = _upsert(
@@ -282,6 +292,12 @@ def investigate(db: Session, run_id: str) -> list[str]:
     return list(findings)
 
 
+def _element_of_step(spec: ScenarioSpec, lead: Any) -> dict[str, str]:
+    """A control that does nothing. Any other failed check may just as well come from the code behind the page."""
+    do = spec.steps[lead.step_index].do if lead.step_index < len(spec.steps) else None
+    return element_of(do.target) if lead.assertion.kind == "state_changed" and isinstance(do, Click) else {}
+
+
 def _correlate_scenario(index: SourceIndex | None, r: ScenarioResult, spec: ScenarioSpec) -> Correlation:
     lead = classify.lead_assertion(classify.failed_assertions(r))
     page = next((s.url for s in r.steps if s.index == lead.step_index and s.url), None)
@@ -289,7 +305,8 @@ def _correlate_scenario(index: SourceIndex | None, r: ScenarioResult, spec: Scen
         page = next((s.do.url for s in reversed(spec.steps[:lead.step_index + 1]) if isinstance(s.do, Navigate)), page)
     errors = classify.server_errors(r)
     return correlate(index, failed_requests=errors, console_errors=r.console_errors if lead.assertion.kind == "no_console_error" or errors else [],
-                     requests=r.requests, access_failure=spec.category in ("authorization", "session"), page_route=urlsplit(page).path if page else None)
+                     requests=r.requests, access_failure=spec.category in ("authorization", "session"), element=_element_of_step(spec, lead),
+                     page_route=urlsplit(page).path if page else None)
 
 
 def recorrelate(db: Session, f: Finding, index: SourceIndex) -> Correlation:
