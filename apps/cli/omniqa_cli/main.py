@@ -187,5 +187,16 @@ def agent(
     worker.run_forever()
 
 
+@app.command()
+def mcp(
+    read_only: Annotated[bool, typer.Option(help="The agent may look, but not add tests or start runs")] = False,
+    api_url: ApiUrl = DEFAULT_URL,
+) -> None:
+    """Let an AI agent such as Claude Code, opencode or Antigravity work with OmniQA. The agent starts this command itself."""
+    from .mcp import serve
+
+    serve(Api(api_url).http, read_only=read_only)
+
+
 if __name__ == "__main__":
     app()

@@ -74,6 +74,15 @@ def _graph(db: Session, row: Scenario, key: str) -> None:
         add_scenario(db, org_id=row.organization_id, project_id=row.project_id, scenario_id=row.id, key=key, title=row.title, feature_key=f.key)
 
 
+def assumed(spec: ScenarioSpec) -> ScenarioSpec:
+    """What an agent expects is an assumption. Only a server error is wrong whoever says so."""
+    def plain(steps: list[Any]) -> list[Any]:
+        return [s.model_copy(update={"assertions": [a if a.oracle == "universal" and a.kind == "no_server_error" else a.model_copy(
+            update={"oracle": "heuristic"}) for a in s.assertions]}) for s in steps]
+
+    return spec.model_copy(update={"steps": plain(spec.steps), "cleanup": plain(spec.cleanup), "rule_keys": []})
+
+
 def create(db: Session, *, organization_id: str, project_id: str, spec: ScenarioSpec, origin: str, author: str,
            state: str = "draft", feature_id: str | None = None) -> Scenario:
     if db.scalar(select(Scenario.id).where(Scenario.project_id == project_id, Scenario.key == spec.key)):

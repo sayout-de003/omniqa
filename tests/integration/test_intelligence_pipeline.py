@@ -234,6 +234,16 @@ def test_regression_comparison_and_fix_verification(org, client):
     assert [x["id"] for x in out["newly_failing"]] == [s[0].id]
 
 
+def test_a_scenario_of_an_agent_is_marked_and_only_assumes(org, client):
+    spec = MANUAL | {"key": "agent.idea"}
+    made = client.post(f"/api/v1/projects/{org.project_id}/scenarios", headers=org.headers, json={"spec": spec, "by_agent": True}).json()
+    with tenant_session(org.org_id) as db:
+        row = db.get(m.Scenario, made["id"])
+        version = db.scalar(select(m.ScenarioVersion).where(m.ScenarioVersion.scenario_id == row.id))
+        assert (row.origin, row.state, version.author) == ("llm", "draft", "llm")
+        assert all(a["oracle"] == "heuristic" or a["kind"] == "no_server_error" for s in version.spec["steps"] for a in s["assertions"])
+
+
 def test_changed_files_select_the_affected_scenarios(org):
     with tenant_session(org.org_id) as db:
         analyze(db, org)

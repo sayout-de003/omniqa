@@ -77,6 +77,7 @@ class ScenarioDetail(ScenarioOut):
 class ScenarioCreate(BaseModel):
     spec: ScenarioSpec
     feature_id: str | None = None
+    by_agent: bool = Field(False, description="An AI agent wrote it. Its expectations are assumptions, so a failure alone confirms no defect")
 
 
 class ScenarioPatch(BaseModel):
@@ -203,9 +204,10 @@ def list_scenarios(project_id: str, page: Page, ctx: Annotated[Ctx, Depends(requ
 def create_scenario(project_id: str, body: ScenarioCreate, ctx: Annotated[Ctx, Depends(require("scenarios:write"))]) -> ScenarioDetail:
     ctx.get(Project, project_id)
     _check_feature(ctx, project_id, body.feature_id)
-    s = service.create(ctx.db, organization_id=ctx.org_id, project_id=project_id, spec=body.spec, origin="manual",
-                       author=ctx.principal.id, feature_id=body.feature_id)
-    ctx.audit("scenario.create", "scenario", s.id, key=s.key)
+    s = service.create(ctx.db, organization_id=ctx.org_id, project_id=project_id, feature_id=body.feature_id,
+                       spec=service.assumed(body.spec) if body.by_agent else body.spec, origin="llm" if body.by_agent else "manual",
+                       author="llm" if body.by_agent else ctx.principal.id)
+    ctx.audit("scenario.create", "scenario", s.id, key=s.key, by_agent=body.by_agent)
     return _detail(ctx, s)
 
 
