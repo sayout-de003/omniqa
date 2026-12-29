@@ -52,7 +52,7 @@ The benchmark is a separate release gate. Its limits are in `tests/acceptance/ga
 | 14 Security testing | partial | Own rules and known vulnerable packages. No Semgrep or ZAP. Maven, NuGet and `pyproject` pins are not read |
 | 15 Performance | partial | Page timing and load tests from one process |
 | 16 Desktop | partial | Linux (X11) is tested with a real app in CI. Real input on macOS and Windows is untested |
-| 17 Mobile | partial | Written and unit tested. **Never run on a device, emulator or simulator.** Needs a local agent; no real iPhones |
+| 17 Mobile | partial | Android: six system tests pass with a small sample app on an emulator (Android 13) in CI. **iOS has never run, and no real device has been used.** Needs a local agent |
 | 18 Test data | done | |
 | 19 Investigation | done | Database operations are not inspected |
 | 20 Repair | partial | Python, Node, Java, Go, Rust, PHP and C#. The failing scenario is repeated without and with the patch, but not for apps that need a database server |
@@ -90,6 +90,6 @@ The benchmark is a separate release gate. Its limits are in `tests/acceptance/ga
 
 1. Pass the benchmark gate, then run it every night.
 2. First real deployment.
-3. Run the mobile worker on an emulator.
+3. Run the mobile worker on an iOS simulator and on a real device.
 4. Try each connection with a real account.
 5. Independent security review before real customers.
