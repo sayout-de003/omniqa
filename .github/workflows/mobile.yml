@@ -33,6 +33,13 @@ jobs:
       - run: pip install -e '.[worker,dev]'
       - run: npm install --omit=optional --no-audit --no-fund
         working-directory: workers/mobile
+      - name: Make room for the emulator, which wants 7.4 GB whatever disk size it is given
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL "$ANDROID_HOME/ndk"
+          df -h /
+          free=$(df --output=avail -m / | tail -1)
+          [ "$free" -ge 12000 ] || { echo "::error::Only $free MB are free"; exit 1; }
       - name: Allow KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -47,8 +54,6 @@ jobs:
           arch: x86_64
           target: default
           profile: pixel_6
-          # The emulator asks for 1.2 times this. The default of 6 GB does not fit on a hosted runner.
-          disk-size: 3072M
           emulator-boot-timeout: 300
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
