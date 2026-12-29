@@ -47,6 +47,9 @@ jobs:
           arch: x86_64
           target: default
           profile: pixel_6
+          # The emulator asks for 1.2 times this. The default of 6 GB does not fit on a hosted runner.
+          disk-size: 3072M
+          emulator-boot-timeout: 300
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: pytest tests/system/test_mobile_android.py -s
