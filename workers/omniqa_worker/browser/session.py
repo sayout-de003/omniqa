@@ -344,13 +344,18 @@ class BrowserSession:
 
     # ---- actions
     def _open(self, url: str) -> Any:
-        try:
-            return self.page.goto(url, wait_until="domcontentloaded")
-        except PlaywrightError as e:
-            # The browser's own error page of an earlier address that was refused can arrive late and cut off this one.
-            if 'interrupted by another navigation to "chrome-error:' not in str(e):
-                raise
-            return self.page.goto(url, wait_until="domcontentloaded")
+        """A navigation that began before, such as a form that a person just sent, can still arrive and cut off this one. It is let
+        through first, and then the address is opened again."""
+        for last in (False, False, True):
+            try:
+                return self.page.goto(url, wait_until="domcontentloaded")
+            except PlaywrightError as e:
+                if last or "is interrupted by another navigation" not in str(e):
+                    raise
+            try:
+                self.page.wait_for_load_state("domcontentloaded", timeout=3000)
+            except PlaywrightTimeout:
+                pass
 
     def goto(self, url: str) -> None:
         url = absolute(self.base_url, url)

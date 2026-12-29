@@ -454,4 +454,10 @@ def test_a_person_watches_and_takes_over(lab):
         ctx.live._inputs.extend([LiveInput(kind="click", x=x, y=y), LiveInput(kind="text", text="ana")])
         ctx.live.act()
         assert s.page.locator("input[type=email]").input_value() == "ana"
+        # The test goes on while the form that a person sent is still on its way.
+        for _ in range(10):
+            ctx.live._inputs.extend([LiveInput(kind="click", x=x, y=y), LiveInput(kind="key", text="Enter")])
+            ctx.live.act()
+            s.goto("/login")
+            assert s.page.url.endswith("/login") and s.page.locator("input[type=email]").count() == 1
     assert ctx.live.stage is None
