@@ -172,9 +172,9 @@ export const ep = {
   evidenceContent: (e: string) => `/evidence/${e}/content`,
 
   questions: (p: string) => `${proj(p)}/questions`,
-  questionAction: (q: string, action: "answer" | "skip") => `/questions/${q}/${action}`,
+  questionAction: (q: string, a: "answer" | "skip") => `/questions/${q}/${a}`,
   rules: (p: string) => `${proj(p)}/rules`,
-  ruleAction: (p: string, r: string, action: "confirm" | "reject") => `${proj(p)}/rules/${r}/${action}`,
+  ruleAction: (p: string, r: string, a: "confirm" | "reject") => `${proj(p)}/rules/${r}/${a}`,
   annotations: (p: string) => `${proj(p)}/annotations`,
   annotation: (p: string, a: string) => `${proj(p)}/annotations/${a}`,
   findings: (p: string) => `${proj(p)}/findings`,

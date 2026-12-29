@@ -343,12 +343,21 @@ class BrowserSession:
         self._pending.pop(r, None)
 
     # ---- actions
+    def _open(self, url: str) -> Any:
+        try:
+            return self.page.goto(url, wait_until="domcontentloaded")
+        except PlaywrightError as e:
+            # The browser's own error page of an earlier address that was refused can arrive late and cut off this one.
+            if 'interrupted by another navigation to "chrome-error:' not in str(e):
+                raise
+            return self.page.goto(url, wait_until="domcontentloaded")
+
     def goto(self, url: str) -> None:
         url = absolute(self.base_url, url)
         if not self.in_scope(url):
             raise PolicyBlocked(f"{url} is outside the environment's allowed hosts")
         try:
-            r = self.page.goto(url, wait_until="domcontentloaded")
+            r = self._open(url)
         except PlaywrightTimeout:
             if why := self.traffic.explains(url):
                 raise TestDefect(f"{route_of(url)} could not be opened, because {why}") from None
