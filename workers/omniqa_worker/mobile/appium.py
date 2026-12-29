@@ -18,12 +18,12 @@ import httpx
 
 from ..desktop.driver import DriverError
 
-HOME = Path(__file__).resolve().parents[2] / "mobile"
+HOME = Path(os.environ.get("OMNIQA_MOBILE_HOME") or Path(__file__).resolve().parents[2] / "mobile")
 START_SECONDS = 60
 # Appium needs the SDKs, not the worker's tokens and settings.
 _PASSED = re.compile(r"^(PATH|HOME|USER|LOGNAME|LANG|LC_\w+|TZ|SHELL|TMPDIR|TEMP|TMP|ANDROID_\w+|JAVA_HOME|DEVELOPER_DIR|"
                      r"XDG_\w+|SYSTEMROOT|WINDIR|SYSTEMDRIVE|USERPROFILE|USERNAME|APPDATA|LOCALAPPDATA|PROGRAMDATA|"
-                     r"PROGRAMFILES.*|COMSPEC|PATHEXT)$", re.I)
+                     r"PROGRAMFILES.*|COMSPEC|PATHEXT|ELECTRON_RUN_AS_NODE)$", re.I)
 _CODES = {"no such element": "not_found", "stale element reference": "stale", "invalid element state": "obscured",
           "element not interactable": "obscured", "unknown command": "unsupported", "unknown method": "unsupported",
           "unsupported operation": "unsupported", "invalid argument": "unsupported"}

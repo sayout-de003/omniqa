@@ -1,0 +1,29 @@
+# On top of docker-compose.yml: OmniQA on the internet, with a certificate that Caddy gets and renews by itself.
+# Set it up with infrastructure/online.py. See docs/runbooks/online.md.
+services:
+  gateway:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      OMNIQA_DOMAIN: ${OMNIQA_DOMAIN:?}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - gateway-config:/config
+    networks:
+      workers: {ipv4_address: 172.30.77.11}  # the API trusts the client address that this proxy reports
+      front: {}
+    depends_on: {dashboard: {condition: service_started}, api: {condition: service_healthy}}
+
+  dashboard:
+    volumes: ["../../downloads:/srv/downloads:ro"]
+
+volumes:
+  certificates:  # losing it means new certificates, and Let's Encrypt limits how many it gives
+  gateway-config:

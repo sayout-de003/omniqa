@@ -20,7 +20,7 @@ as the audit log.
 | Area | Tables |
 | --- | --- |
 | Identity | organizations, users, sessions, one-time tokens, roles, memberships, invitations, API keys, audit events |
-| Projects | workspaces, projects, applications and versions, environments, test accounts, database connections, load approvals, check settings, mobile builds and settings, integrations, worker agents, repositories and snapshots |
+| Projects | workspaces, projects, applications and versions, environments, test accounts, database connections, load approvals, check settings, mobile builds and settings, proofs of site ownership, integrations, worker agents, repositories and snapshots |
 | Intelligence | features, graph nodes and edges, scenarios and versions, suites |
 | Execution | schedules, test runs, jobs, scenario executions, execution events, evidence, visual baselines |
 | Results | findings and their evidence, repair proposals and executions, regression results, reports |

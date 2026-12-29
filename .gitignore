@@ -2,6 +2,9 @@
 .dev/
 node_modules/
 dist/
+/downloads/
+apps/desktop/stage/
+apps/desktop/agent/work/
 __pycache__/
 *.pyc
 *.egg-info/

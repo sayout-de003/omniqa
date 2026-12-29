@@ -177,6 +177,10 @@ class MobileDiscoverInput(BaseModel):
     device: str | None = Field(None, description="Emulator, simulator or device id; None = the worker's default")
 
 
+class DesktopDiscoverInput(BaseModel):
+    app_id: str = Field(description="One of the job's allowed apps: a path, bundle id or name")
+
+
 class DatabaseCheckInput(BaseModel):
     """The connection string is in LeasedJob.secrets['database_url']."""
 
@@ -244,6 +248,37 @@ class HeartbeatReply(BaseModel):
     cancel: bool = False
     pause: bool = False
     lease_expires_at: datetime
+    watch: bool = Field(False, description="Somebody is looking at this run: send live pictures")
+
+
+class LiveInput(BaseModel):
+    """What a person who took over did. Coordinates are shares of the picture, from 0 to 1."""
+
+    kind: Literal["click", "move", "wheel", "text", "key", "back", "reload", "goto"]
+    x: float = Field(0, ge=0, le=1)
+    y: float = Field(0, ge=0, le=1)
+    dx: float = Field(0, ge=-5000, le=5000)
+    dy: float = Field(0, ge=-5000, le=5000)
+    count: int = Field(1, ge=1, le=3)
+    button: Literal["left", "right", "middle"] = "left"
+    text: str = Field("", max_length=2000, repr=False, description="Text to type, a key such as Control+a, or an address")
+
+
+class LiveFrame(BaseModel):
+    """Kept for seconds only and never stored as evidence."""
+
+    mime_type: Literal["image/jpeg", "image/png"] = "image/jpeg"
+    data: str | None = Field(None, max_length=3_000_000, description="Base64. None = nothing new to see")
+    width: int = 0
+    height: int = 0
+    url: str = Field("", max_length=2000)
+    control: bool = Field(False, description="A person can take over")
+
+
+class LiveReply(BaseModel):
+    watch: bool
+    held: bool = Field(description="A person has taken over: wait, and apply `inputs`")
+    inputs: list[LiveInput] = []
 
 
 class JobEvent(BaseModel):
@@ -342,6 +377,7 @@ INPUT_MODELS: dict[Operation, type[BaseModel]] = {
     Operation.CONNECTION_CHECK: ConnectionCheckInput,
     Operation.MOBILE_EXECUTE_SCENARIO: MobileScenarioInput,
     Operation.MOBILE_DISCOVER: MobileDiscoverInput,
+    Operation.DESKTOP_DISCOVER: DesktopDiscoverInput,
     Operation.DATABASE_CHECK: DatabaseCheckInput,
     Operation.PERFORMANCE_LOAD: LoadInput,
     Operation.SECURITY_SCAN: SecurityScanInput,

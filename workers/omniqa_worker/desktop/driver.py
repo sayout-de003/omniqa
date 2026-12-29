@@ -13,10 +13,11 @@ from pathlib import Path
 from typing import Any
 
 MAIN = Path(__file__).resolve().parents[2] / "desktop" / "main.js"
-# The driver needs the desktop session, not the worker's tokens and settings.
+# The driver needs the desktop session, not the worker's tokens and settings. In the OmniQA app Electron serves as Node.js.
+# The driver itself passes less than this to the apps it starts.
 _PASSED = re.compile(r"^(PATH|HOME|USER|LOGNAME|LANG|LC_\w+|TZ|SHELL|TMPDIR|TEMP|TMP|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|"
                      r"DBUS_SESSION_BUS_ADDRESS|XDG_\w+|SYSTEMROOT|WINDIR|SYSTEMDRIVE|USERPROFILE|USERNAME|APPDATA|"
-                     r"LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES.*|COMSPEC|PATHEXT)$", re.I)
+                     r"LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES.*|COMSPEC|PATHEXT|ELECTRON_RUN_AS_NODE)$", re.I)
 
 
 class DriverError(Exception):

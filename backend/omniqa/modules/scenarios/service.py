@@ -21,6 +21,7 @@ from ...db.models import (
     TestRun,
     TestSuite,
 )
+from ..environments import ownership
 from ..knowledge_graph.paths import match
 from .generators import Facts, SourceRoute, generate
 
@@ -173,13 +174,14 @@ def generate_for_run(db: Session, run_id: str) -> list[str]:
     from ..evidence.service import read_bytes
 
     bundle = DiscoveryBundle.model_validate_json(read_bytes(db, asset))
-    if bundle.base_url.startswith("app://"):  # an Android or iOS app
+    if bundle.base_url.startswith("app://"):  # an app on a phone or a desktop
         from ..mobile.scenarios import generate as generate_mobile
         from ..mobile.service import platform_of
+        from .desktop import generate as generate_desktop
 
         platform = platform_of(db, db.get(Environment, run.environment_id))
         return store_generated(db, organization_id=run.organization_id, project_id=run.project_id,
-                               specs=generate_mobile(bundle, platform)) if platform else []
+                               specs=generate_mobile(bundle, platform) if platform else generate_desktop(bundle))
     routes = _source_routes(db, run.project_id)
     from ..test_design.service import design, sound
 
@@ -282,7 +284,7 @@ def _blocked(run: TestRun, env: Environment, project: Project, s: Scenario, spec
         return "not_approved"
     if cfg.get("categories") and s.category not in cfg["categories"]:
         return "other_category"
-    if spec.mutates_state and project.autonomy == Autonomy.OBSERVE:
+    if spec.mutates_state and ownership.autonomy(project, env) == Autonomy.OBSERVE:
         return "observe_only"
     if spec.mutates_state and env.is_production and not run.approved_by:
         return "production_needs_approval"

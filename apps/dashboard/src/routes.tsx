@@ -3,6 +3,7 @@ import { OrgLayout, ProjectLayout, SignedIn } from "./components/shell";
 import { ButtonLink } from "./components/ui";
 import { AcceptInvitation, ForgotPassword, Register, ResetPassword, SignIn, VerifyEmail } from "./pages/auth";
 import { Checks } from "./pages/checks";
+import { Computer } from "./pages/computer";
 import { Connect } from "./pages/connect";
 import { Discovery } from "./pages/discovery";
 import { FindingDetail, Findings } from "./pages/findings";
@@ -16,6 +17,7 @@ import { ReportDetail, Reports } from "./pages/reports";
 import { RunDetail, Runs } from "./pages/runs";
 import { ScenarioDetail, ScenarioNew, Scenarios } from "./pages/scenarios";
 import { settingsRoutes } from "./pages/settings";
+import { TestApp } from "./pages/test-app";
 import { DatasetPage, TestData } from "./pages/test-data";
 import { VisualBaselines } from "./pages/visual";
 
@@ -54,6 +56,8 @@ export const routes: RouteObject[] = [{
             { index: true, element: <Overview /> },
             { path: "projects", element: <Projects /> },
             { path: "quality", element: <Quality /> },
+            { path: "test", element: <TestApp /> },
+            { path: "computer", element: <Computer /> },
             settingsRoutes,
           ],
         },

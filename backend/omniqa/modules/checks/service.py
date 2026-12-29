@@ -15,6 +15,7 @@ from ...core.crypto import decrypt, encrypt
 from ...core.errors import AppError, Conflict, Forbidden, Invalid, LimitExceeded, NotFound
 from ...core.ids import new_id
 from ...db import models as m
+from ..environments import ownership
 from .schemas import NAMES, LoadSettings
 
 CHECKS = tuple(NAMES)
@@ -214,6 +215,7 @@ def _load_ready(db: Session, project: m.Project, env: m.Environment, run: m.Test
     if not env.base_url:
         raise Conflict("The environment has no URL.")
     load = load_settings(settings_of(db, project))
+    ownership.need(env, "Load tests")
     # Without a run this is a preview, and a production run is approved later.
     row = approval(db, env.id)
     if run is not None or not env.is_production or row is None or row.base_url != env.base_url:

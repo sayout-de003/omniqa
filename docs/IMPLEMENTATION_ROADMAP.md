@@ -51,7 +51,9 @@ The benchmark is a separate release gate. Its limits are in `tests/acceptance/ga
 | 13 Accessibility | partial | axe-core and a keyboard check, which skips WebKit. No screen reader run |
 | 14 Security testing | partial | Own rules and known vulnerable packages. No Semgrep or ZAP. Maven, NuGet and `pyproject` pins are not read |
 | 15 Performance | partial | Page timing and load tests from one process |
-| 16 Desktop | partial | Linux (X11) is tested with a real app in CI. Real input on macOS and Windows is untested |
+| 16 Desktop | partial | Linux (X11) is tested with a real app in CI. Real input on macOS and Windows is untested. Exploring has only run against a stand-in |
+| Desktop app and live view | partial | Installers for Mac and Windows, live view with take-over, proof of site ownership. Not signed, no automatic update, not tried by a person yet (`docs/DESKTOP_APP.md`) |
+| Online server | partial | `infrastructure/online.py`. Not tried on a real domain yet |
 | 17 Mobile | partial | Android: six system tests pass with a small sample app on an emulator (Android 13) in CI. **iOS has never run, and no real device has been used.** Needs a local agent |
 | 18 Test data | done | |
 | 19 Investigation | done | Database operations are not inspected |

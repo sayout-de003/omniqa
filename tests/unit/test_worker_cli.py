@@ -41,3 +41,16 @@ def test_report_file_and_api_errors(server, tmp_path, monkeypatch):
     monkeypatch.setenv("OMNIQA_API_KEY", "wrong")
     r = cli.invoke(main.app, ["report", "run_1"])
     assert r.exit_code == 3 and "Invalid API key" in r.output
+
+
+def test_mcp_takes_its_key_from_a_private_file(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr("omniqa_cli.mcp.serve", lambda http, read_only: seen.update(url=str(http.base_url), auth=http.headers["authorization"]))
+    monkeypatch.delenv("OMNIQA_API_KEY", raising=False)
+    file = tmp_path / "claude.json"
+    file.write_text('{"url": "https://omniqa.test", "key": "oq_file"}')
+    assert cli.invoke(main.app, ["mcp", "--settings", str(file)]).exit_code == 0
+    assert seen == {"url": "https://omniqa.test/api/v1/", "auth": "Bearer oq_file"}
+    file.unlink()
+    r = cli.invoke(main.app, ["mcp", "--settings", str(file)])
+    assert r.exit_code == 3 and "Connect it again" in r.output

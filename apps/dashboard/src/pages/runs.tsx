@@ -7,6 +7,8 @@ import { refresh, useAction, useCan, useGet, useList } from "../api/hooks";
 import type { Evidence, Execution, Finding, Run, RunEvent } from "../api/types";
 import { EvidenceList, EvidenceView } from "../components/evidence";
 import { CheckResults } from "../components/check-results";
+import { AskClaude } from "../components/ask-claude";
+import { LiveView } from "../components/live-view";
 import { StartRun } from "../components/start-run";
 import { AiTag, Button, ButtonLink, Code, Confirm, ConfidenceTag, Dialog, Empty, EvidenceLevelTag, Facts, ListTable, Load, More, PageHeader, Panel, SelectField, SeverityTag, Stat, Stats, Status, Table, Tag, TextLink, Time } from "../components/ui";
 import { duration, num, words } from "../lib/format";
@@ -98,7 +100,7 @@ function RunView({ run, projectId }: { run: Run; projectId: string }) {
     <>
       <PageHeader title={`${words(run.kind)} run`} back={{ to: `/projects/${projectId}/runs`, label: "Test runs" }}
         meta={<><Status value={run.status} label={run.needs_approval ? "Waiting for approval" : undefined} /><span>Started <Time value={run.started_at} /></span><span>{duration(run.started_at, run.finished_at)}</span>{run.commit_sha && <span>Commit <Code>{run.commit_sha.slice(0, 10)}</Code></span>}</>}
-        actions={<>{over && can("reports:read") && <ButtonLink to={`/projects/${projectId}/reports/${run.id}`}>Open report</ButtonLink>}{!over && can("runs:execute") && <>
+        actions={<><AskClaude question={`Use OmniQA. Look at test run ${run.id} of project ${projectId}, and tell me what works, what is broken and why.`} />{over && can("reports:read") && <ButtonLink to={`/projects/${projectId}/reports/${run.id}`}>Open report</ButtonLink>}{!over && can("runs:execute") && <>
           {!run.needs_approval && <Button busy={act.isPending} disabled={run.cancel_requested} onClick={() => go(paused ? "resume" : "pause")}>{paused ? "Resume" : "Pause"}</Button>}
           <Button look="danger" busy={act.isPending} disabled={run.cancel_requested} onClick={() => go("cancel")}>{run.cancel_requested ? "Stopping…" : "Stop run"}</Button></>}</>} />
       {run.needs_approval && <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warn bg-panel p-4"><div><strong>This run needs approval.</strong>{Array.isArray(run.config.approval_reasons) ? <ul className="list-disc pl-5">{run.config.approval_reasons.map((x) => <li key={String(x)}>{String(x)}</li>)}</ul> : " It targets production or may change data."}</div>
@@ -112,6 +114,7 @@ function RunView({ run, projectId }: { run: Run; projectId: string }) {
       </Stats>}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="grid content-start gap-4">
+          {!over && !run.needs_approval && run.status !== "queued" && <LiveView runId={run.id} />}
           {run.gate.passed != null && <Panel title="Quality gate"><p className="mb-2"><GateStatus run={run} /></p><ul className="grid gap-1">{run.gate.rules?.map((r, i) => <li key={i}><Status value={r.passed ? "passed" : "failed"} label={r.description} />{!r.passed && r.detail && <span className="text-muted">: {r.detail}</span>}</li>)}</ul></Panel>}
           {!!run.summary.checks && <CheckResults runId={run.id} live={!over} />}
           {!!run.summary.compatibility && <BrowserComparison counts={run.summary.compatibility} />}

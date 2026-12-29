@@ -154,12 +154,15 @@ def target_for_run(db: Session, run: TestRun, env: Environment) -> MobileTarget:
 def agent_problem(db: Session, env: Environment, operation: Operation) -> str | None:
     """Why no worker would ever take the job. Cloud workers have no devices."""
     agent = db.get(WorkerAgent, env.agent_id) if env.agent_id else None
+    desktop = operation == Operation.DESKTOP_DISCOVER
     if agent is None:
-        return "Mobile tests need an environment connected to a local agent that has a device."
+        return ("Tests of a desktop app need an environment connected to a local agent." if desktop else
+                "Mobile tests need an environment connected to a local agent that has a device.")
     if agent.revoked_at:
         return f"The local agent {agent.name} was revoked."
     if operation not in agent.operations:
-        return f"The local agent {agent.name} does not run mobile tests. Start it with --mobile."
+        return (f"The local agent {agent.name} may not control desktop apps, or is too old. Allow it in the OmniQA app, or start it "
+                "with --desktop." if desktop else f"The local agent {agent.name} does not run mobile tests. Start it with --mobile.")
     return None
 
 
@@ -177,8 +180,8 @@ def block_reason(db: Session, env: Environment, adapter: str) -> str | None:
 
 
 def belongs_elsewhere(platform: str | None, env: Environment, spec: ScenarioSpec) -> bool:
-    """A project can hold a web app and mobile apps. A run leaves out the scenarios of the others."""
-    if spec.adapter in PLATFORMS:
+    """A project can hold a web app, desktop and mobile apps. A run leaves out the scenarios of the others."""
+    if spec.adapter in (*PLATFORMS, "desktop"):
         apps = {s.do.app for s in spec.steps if isinstance(s.do, LaunchApp)}
-        return spec.adapter != platform or not apps <= set(env.allowed_apps)
-    return platform is not None and (spec.adapter == "desktop" or not env.base_url)
+        return (platform or "desktop") != spec.adapter or not apps <= set(env.allowed_apps)
+    return not env.base_url

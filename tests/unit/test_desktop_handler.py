@@ -1,6 +1,7 @@
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from omniqa_contracts.protocol import Account, ExecuteScenarioInput, JobPolicy, ScenarioResult
@@ -20,6 +21,7 @@ class Context:
         self.policy = JobPolicy(network={"allowed_hosts": []}, **({"allowed_apps": ["greeter"]} | (policy or {})))
         self.accounts = [Account(role="clerk", username="ann", password="s3cret-pw")]
         self.usage, self.uploads, self.events, self.cancel_when = {}, [], [], cancel_when
+        self.live = SimpleNamespace(show=lambda *a, **k: None)
 
     def ops(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]

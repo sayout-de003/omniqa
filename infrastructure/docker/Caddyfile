@@ -1,0 +1,24 @@
+{
+	servers {
+		timeouts {
+			read_header 10s
+		}
+	}
+}
+
+{$OMNIQA_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+
+	# Local agents: the desktop app and `omniqa agent`. Every call needs the token of a worker.
+	@workers path /internal/v1/*
+	handle @workers {
+		reverse_proxy api:8400
+	}
+
+	# Everything else goes through the dashboard, which passes on /api. Events are sent on as they come.
+	handle {
+		reverse_proxy 172.30.77.10:8080 {
+			flush_interval -1
+		}
+	}
+}

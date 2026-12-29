@@ -714,6 +714,19 @@ class VerifiedDomain(Base, TenantRow):
     verified_at: Mapped[datetime | None]
 
 
+class SiteProof(Base, TenantRow):
+    """Proof that the organisation owns a site it tests. Several organisations can own one site, such as an agency and its
+    customer. See modules/environments/ownership.py."""
+
+    __tablename__ = "site_proofs"
+    __table_args__ = (UniqueConstraint("organization_id", "host"),)
+    id: Mapped[str] = pk("site")
+    host: Mapped[str] = mapped_column(String(253))
+    challenge: Mapped[str] = mapped_column(String(80))
+    method: Mapped[str] = mapped_column(String(10), default="")  # file: this host only | dns: its subdomains too
+    verified_at: Mapped[datetime | None]
+
+
 class SsoConnection(Base, TenantRow):
     """`secret` is the OIDC client secret, encrypted with purpose sso:<id>. The issuer never changes: subjects are
     only unique within one issuer."""

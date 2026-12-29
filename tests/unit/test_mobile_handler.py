@@ -3,6 +3,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -52,6 +53,7 @@ class Context:
         self.policy = JobPolicy(network={"allowed_hosts": ["shop.example.com"]}, **({"allowed_apps": [APP]} | (policy or {})))
         self.accounts = [Account(role="clerk", username="ann", password=SECRET)]
         self.usage, self.uploads, self.events, self.cancel_when = {}, [], [], cancel_when
+        self.live = SimpleNamespace(show=lambda *a, **k: None)
 
     def event(self, type, message, **data):
         self.events.append((type, message, data))

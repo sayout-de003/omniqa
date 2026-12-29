@@ -67,6 +67,10 @@ class Settings(BaseSettings):
     email_from: str = "OmniQA <no-reply@localhost>"
     session_hours: int = 24 * 14
 
+    # A public site that nobody proved to own can only be looked at. Turn this off only where everyone who can sign in is
+    # trusted to test nothing but their own sites.
+    require_site_proof: bool = True
+
     otlp_endpoint: str = ""  # http://collector:4318. Empty = no tracing
     metrics_bind: str = ""  # address:port of the Prometheus endpoint. Empty = off. Must not be public
 

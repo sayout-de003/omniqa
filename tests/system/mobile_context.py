@@ -31,7 +31,7 @@ def _context(platform: str, build: str, tmp_path: Path, given, **policy):
         download=lambda _id: Path(build).read_bytes(), check_cancelled=lambda: None,
         remaining_seconds=lambda: 900 - (time.monotonic() - started),
         upload_json=lambda type, value, label="": upload(type=type, data=value.model_dump_json(), label=label),
-        event=lambda *a, **k: print(a, k))
+        event=lambda *a, **k: print(a, k), live=SimpleNamespace(show=lambda *a, **k: None))
 
 
 def run(platform: str, build: str, tmp_path: Path, *steps, video: bool = False, **spec):

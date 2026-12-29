@@ -48,6 +48,10 @@ DESTRUCTIVE = re.compile(
 DESTRUCTIVE_URL = re.compile(r"/(delete|remove|destroy|purge|deactivate|revoke|cancel|approve|reject)(/|\?|$)", re.I)
 FILE_LINK = re.compile(r"\.(pdf|zip|csv|xlsx?|docx?|png|jpe?g|gif|svg|mp4|gz|dmg|exe)$", re.I)
 SAFE_WIDGET = {"aria-expanded", "aria-haspopup"}
+# What the page already holds stays: another value could change the role or the email of the account that signs in.
+ANSWERED = """e => e.type === 'radio'
+  ? [...(e.form || document).querySelectorAll('input[type=radio]')].some(x => x.name === e.name && x.checked)
+  : !!e.value && (!e.checkValidity || e.checkValidity())"""
 OPENAPI_PATHS = ("/openapi.json", "/api/openapi.json", "/swagger.json", "/v3/api-docs", "/swagger/v1/swagger.json",
                  "/api/swagger.json", "/openapi.yaml", "/api/v1/openapi.json")
 
@@ -375,7 +379,7 @@ class Explorer:
                 continue
             box = find(page, f.target, timeout=2, hidden_ok=f.kind in ("checkbox", "radio"))
             if f.kind == "select":
-                if value := next((o for o in f.options if o), None):
+                if not box.evaluate(ANSWERED) and (value := next((o for o in f.options if o), None)):
                     box.select_option(value=value)
             elif f.kind == "checkbox":
                 if f.required:
@@ -383,8 +387,9 @@ class Explorer:
             elif f.kind == "radio":
                 if f.field_name not in chosen_radio:
                     chosen_radio.add(f.field_name or "")
-                    box.set_checked(True, force=True)
-            elif form.purpose != "edit" or not box.input_value():
+                    if not box.evaluate(ANSWERED):
+                        box.set_checked(True, force=True)
+            elif not box.evaluate(ANSWERED):
                 box.fill(sample_value(f, self.unique))
         self.ctx.event("explore.submit", f"{form.purpose} form {form.name}", role=self.role)
         if form.submit:

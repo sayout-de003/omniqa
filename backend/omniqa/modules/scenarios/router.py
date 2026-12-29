@@ -66,6 +66,7 @@ class ExecutionOut(BaseModel):
     status: str
     flaky: bool
     failure_classification: str | None
+    summary: str = Field("", description="What happened, for example the step that blocked it and why")
     started_at: datetime | None
     finished_at: datetime | None
 
@@ -242,7 +243,8 @@ def versions(scenario_id: str, ctx: Annotated[Ctx, Depends(require("projects:rea
 def executions(scenario_id: str, page: Page, ctx: Annotated[Ctx, Depends(require("projects:read"))]):
     s = ctx.get(Scenario, scenario_id)
     return paginate(ctx.db, select(ScenarioExecution).where(ScenarioExecution.scenario_id == s.id), ScenarioExecution, page,
-                    lambda e: ExecutionOut.model_validate(e, from_attributes=True))
+                    lambda e: ExecutionOut.model_validate(e, from_attributes=True).model_copy(
+                        update={"summary": (e.result or {}).get("summary") or ""}))
 
 
 @router.patch("/scenarios/{scenario_id}")

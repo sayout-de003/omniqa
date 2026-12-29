@@ -19,6 +19,7 @@ from omniqa_contracts.enums import (
 from omniqa_contracts.protocol import (
     AnalyzeRepositoryInput,
     AuditInput,
+    DesktopDiscoverInput,
     DiscoverInput,
     ExecuteScenarioInput,
     MobileDiscoverInput,
@@ -33,6 +34,7 @@ from temporalio.exceptions import ApplicationError
 from ..core.errors import AppError, Conflict, LimitExceeded, Unavailable
 from ..core.tenancy import system_session, tenant_session
 from ..db import models as m
+from ..modules.environments import ownership
 from ..modules.evidence.service import purge_expired, read_bytes
 from ..modules.jobs import service as jobs
 from ..modules.mobile import service as mobile
@@ -145,6 +147,11 @@ def enqueue_phase(org_id: str, run_id: str, phase: str) -> str | None:
             t = mobile.target_for_run(db, run, env)
             return jobs.enqueue(db, **common, operation=Operation.MOBILE_DISCOVER, input=MobileDiscoverInput(
                 platform=t.platform, app_id=t.app_id, build_evidence_id=t.evidence_id, device=t.device)).id
+        if not env.base_url and env.allowed_apps:
+            if problem := mobile.agent_problem(db, env, Operation.DESKTOP_DISCOVER):
+                raise Conflict(problem)
+            return jobs.enqueue(db, **common, operation=Operation.DESKTOP_DISCOVER,
+                                input=DesktopDiscoverInput(app_id=env.allowed_apps[0])).id
         if not env.base_url:
             raise Unavailable("The environment has no URL to explore.")
         roles = _roles(db, run)
@@ -216,8 +223,9 @@ def _policy_block(spec: ScenarioSpec, env: m.Environment, project: m.Project, ru
     methods = {r.method for s in [*spec.steps, *spec.cleanup] for r in http_requests(s.do)}
     mutates = spec.mutates_state or spec.destructive or bool(methods - {"GET", "HEAD", "OPTIONS"})
     destructive_ok, _ = jobs.effective_permissions(env, run)
-    if mutates and project.autonomy == "observe":
-        return "This project is in Observe mode, which does not change application data."
+    if mutates and ownership.autonomy(project, env) == "observe":
+        return ("This project is in Observe mode, which does not change application data." if project.autonomy == "observe" else
+                f"Nobody has proved that {ownership.site(env)} is yours, so it is only looked at. Add the proof under Connections.")
     if (spec.destructive or "DELETE" in methods) and not destructive_ok:
         return "It may delete data. Allow destructive tests for this environment or approve them for the run."
     needs = _roles_of(spec)

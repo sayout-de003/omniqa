@@ -191,6 +191,12 @@ class Session:
                 return None, "the app reacts", "the state before the step is unknown"
             changed = self.fingerprint() != self.before
             return changed, "the app reacts", "something changed" if changed else "nothing changed"
+        if a.kind == "app_running":
+            app = self.driver.call("status")["apps"][-1:]  # a crash is reported by the step itself
+            if not app:
+                return None, "the app runs", "no app was started"
+            ended = app[0]["crashed"] or app[0].get("running") is False
+            return not ended, "the app runs", "it ended" if ended else "it runs"
         if a.kind in ("text_visible", "text_absent"):
             wanted = self.value(str(a.value))
             snapshot = self.driver.call("snapshot")
@@ -245,6 +251,7 @@ class Session:
     def screenshot(self, label: str, index: int) -> str | None:
         try:
             png = base64.b64decode(self.driver.call("capture")["png"])
+            self.ctx.live.show(png, 0, 0, mime_type="image/png")
         except DriverError as e:
             self.ctx.event("log", f"No screenshot: {e}", code=e.code)
             return None

@@ -16,6 +16,7 @@ sandbox. It is a multi-tenant service with a dashboard, an API, a CLI and a loca
 | `packages/contracts/` | Data contracts shared by the API and the workers |
 | `apps/dashboard`, `apps/cli` | React dashboard; `omniqa` command with the local agent |
 | `samples/buggyshop` | Sample shop with deliberate defects, used by the benchmark |
+| `apps/desktop/` | The app for Mac and Windows, see `docs/DESKTOP_APP.md` |
 | `tests/` | Unit, integration, security, desktop and mobile (`system`) and benchmark (`acceptance`) tests |
 | `infrastructure/` | Docker Compose, Kubernetes |
 
@@ -28,6 +29,8 @@ The full stack needs Docker and several GB of memory.
 
 The dashboard is then on http://127.0.0.1:5273. Add `--profile sample` to start the sample shop too, and
 `--profile repair` to test proposed fixes ([read this first](docs/runbooks/repair-worker.md)).
+
+To put it on the internet with your own domain: [docs/runbooks/online.md](docs/runbooks/online.md).
 
 ## Tests
 

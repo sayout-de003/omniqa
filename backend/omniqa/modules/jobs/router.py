@@ -11,6 +11,8 @@ from omniqa_contracts.protocol import (
     JobResult,
     LeasedJob,
     LeaseRequest,
+    LiveFrame,
+    LiveReply,
 )
 from pydantic import ValidationError
 
@@ -57,6 +59,11 @@ def heartbeat(job_id: str, c: Execution) -> HeartbeatReply:
 @internal_router.post("/jobs/{job_id}/events", status_code=204)
 def events(job_id: str, c: Execution, events: list[JobEvent]) -> None:
     service.record_events(c, events)
+
+
+@internal_router.post("/jobs/{job_id}/live")
+def live(job_id: str, c: Execution, frame: LiveFrame) -> LiveReply:
+    return service.live_exchange(c, frame)
 
 
 @internal_router.post("/jobs/{job_id}/evidence")

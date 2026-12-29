@@ -110,6 +110,7 @@ class Operation(StrEnum):
     BROWSER_AUDIT = "browser.audit"  # accessibility, visual, security headers, web vitals
     API_EXECUTE_SCENARIO = "api.execute_scenario"
     DESKTOP_EXECUTE_SCENARIO = "desktop.execute_scenario"
+    DESKTOP_DISCOVER = "desktop.discover"
     REPOSITORY_ANALYZE = "repository.analyze"
     REPAIR_VERIFY = "repair.verify"
     CONNECTION_CHECK = "connection.check"

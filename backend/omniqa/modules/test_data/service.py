@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from ...core.errors import Conflict, Forbidden, Invalid
 from ...core.ids import new_id
 from ...db import models as m
+from ..environments import ownership
 from . import refuse
 from .generators import generate
 from .schemas import Content
@@ -206,6 +207,7 @@ def run_hook(db: Session, env: m.Environment, hook: m.ResetHook) -> m.TestJob:
     check_hook(env, hook.url)
     if hook.approved_at is None:
         raise Conflict("A person has to approve this call first", code="not_approved")
+    ownership.need(env, "Calls that change data")
     if db.get(m.Project, env.project_id).autonomy == Autonomy.OBSERVE:
         raise Forbidden("The project is in Observe mode, which changes no data", code="observe_only")
     if db.scalar(select(m.TestRun.id).where(m.TestRun.environment_id == env.id, m.TestRun.status.not_in(TERMINAL_RUN)).limit(1)):

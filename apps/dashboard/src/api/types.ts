@@ -43,6 +43,12 @@ export type Delivery = Row & { event: string; status: string; attempts: number; 
 export type Agent = Row & { name: string; online: boolean; version: string; operations: string[]; local_paths: string[]; last_seen_at: string | null; revoked_at: string | null };
 export type Repository = Row & { project_id: string; provider: "github" | "gitlab" | "bitbucket" | "git" | "local"; full_name: string; default_branch: string; integration_id: string | null; agent_id: string | null; state: string; state_detail: string };
 export type Environment = Row & { project_id: string; name: string; base_url: string; application_id: string | null; allowed_hosts: string[]; allowed_apps: string[]; is_production: boolean; allow_destructive: boolean; allow_security_active: boolean; agent_id: string | null; openapi_url: string | null; state: string; state_detail: string };
+export type Ownership = { needed: boolean; proven: boolean; host: string; method: string; verified_at: string | null; file_url: string; txt_name: string; value: string };
+/** What a run is doing right now. `frame` is null when nothing is newer than what was asked for. */
+export type Live = {
+  jobs: { job_id: string; operation: string; control: boolean }[]; job_id: string | null; number: number; held: "you" | "someone" | null;
+  frame: { mime_type: string; data: string | null; width: number; height: number; url: string; control: boolean } | null;
+};
 export type TestAccount = Row & { role: string; login: Record<string, unknown> };
 
 export type Feature = Row & { key: string; name: string; description: string; sources: string[]; confidence: Confidence; status: string; review: "pending" | "approved" | "excluded" | "merged"; merged_into_id: string | null; parent_id: string | null; roles: string[]; risk: Severity; last_observed_at: string | null };

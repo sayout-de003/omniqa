@@ -1,0 +1,110 @@
+name: Desktop app
+on:
+  push:
+    paths: ["apps/desktop/**", "infrastructure/online.py", ".github/workflows/desktop-app.yml"]
+  workflow_dispatch:
+    inputs:
+      server:
+        description: "Address of your OmniQA, for example https://omniqa.example.com. Empty: the app asks for it"
+        required: false
+      mac:
+        description: "Build for Mac as well. These minutes cost ten times as much"
+        type: boolean
+        default: true
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: {node-version: 22}
+      - run: npm test
+        working-directory: apps/desktop
+
+  choose:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs: {systems: "${{ steps.pick.outputs.systems }}"}
+    steps:
+      - id: pick
+        env: {MAC: "${{ github.event_name == 'workflow_dispatch' && inputs.mac }}"}
+        run: |
+          if [ "$MAC" = true ]; then echo 'systems=["windows-latest","macos-latest","macos-15-intel"]'
+          else echo 'systems=["windows-latest"]'; fi >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: choose
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(needs.choose.outputs.systems) }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 45
+    defaults: {run: {shell: bash}}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: "3.12", cache: pip}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: {node-version: 22}
+
+      - name: Tester
+        run: |
+          pip install -c infrastructure/constraints.txt -e '.[worker]' pyinstaller==6.22.3
+          pyinstaller --noconfirm --distpath apps/desktop/agent/dist --workpath apps/desktop/agent/work apps/desktop/agent/omniqa-agent.spec
+      - name: Driver for desktop apps
+        working-directory: workers/desktop
+        run: |
+          npm install --no-audit --no-fund
+          if [ "$RUNNER_OS" = Windows ]; then npm run build-windows-helper; fi
+      - name: Driver for phones
+        working-directory: workers/mobile
+        run: npm install --no-audit --no-fund $([ "$RUNNER_OS" = Windows ] && echo --omit=optional)
+
+      - name: Built-in server address
+        if: inputs.server != ''
+        env: {SERVER: "${{ inputs.server }}"}
+        working-directory: apps/desktop
+        run: |
+          node -e 'require("fs").writeFileSync("server.json", JSON.stringify({ url: require("./lib/server").originOf(process.env.SERVER) }))'
+      - name: App and installer
+        working-directory: apps/desktop
+        env: {CSC_IDENTITY_AUTO_DISCOVERY: "false"}
+        run: |
+          npm install --no-audit --no-fund
+          npm run stage
+          npm run dist
+
+      # The packaged app itself: its page, the tester with all its parts, and the drivers.
+      - name: Self-test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: apps/desktop
+        run: |
+          $p = Start-Process -PassThru dist/win-unpacked/OmniQA.exe "--self-test=$PWD\self-test.json"
+          if (-not $p.WaitForExit(300000)) { $p.Kill($true); throw "The app did not answer." }
+          Get-Content self-test.json
+          if ($p.ExitCode -ne 0) { throw "The self-test failed." }
+      - name: Self-test (Mac)
+        if: runner.os == 'macOS'
+        timeout-minutes: 6
+        working-directory: apps/desktop
+        run: |
+          code=0
+          "$(ls -d dist/mac*/OmniQA.app | head -1)/Contents/MacOS/OmniQA" "--self-test=$PWD/self-test.json" || code=$?
+          cat self-test.json
+          exit $code
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OmniQA-${{ matrix.system }}
+          path: |
+            apps/desktop/dist/OmniQA-*.dmg
+            apps/desktop/dist/OmniQA-*.exe
+          if-no-files-found: error
+          retention-days: 30

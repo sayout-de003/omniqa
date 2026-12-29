@@ -1,6 +1,7 @@
 # Full stack on one host. From the repository root:
 #   cp .env.example .env    (fill in the required values)
 #   docker compose --env-file .env -f infrastructure/docker/docker-compose.yml up --build
+# On the internet with your own domain: infrastructure/online.py, see docs/runbooks/online.md.
 # Profiles: `sample` for the sample app, `repair` to test proposed fixes (docs/runbooks/repair-worker.md) and `backup`
 # (docs/runbooks/backup.md). Database passwords go into URLs, so use URL-safe characters.
 name: omniqa
@@ -48,6 +49,7 @@ x-control: &control
     OMNIQA_OTLP_ENDPOINT: ${OMNIQA_OTLP_ENDPOINT:-}
     OMNIQA_METRICS_BIND: ${OMNIQA_METRICS_BIND:-}
     OMNIQA_TRUSTED_PROXIES: ${OMNIQA_TRUSTED_PROXIES:-172.30.77.10/32}
+    OMNIQA_REQUIRE_SITE_PROOF: ${OMNIQA_REQUIRE_SITE_PROOF:-true}
     OMNIQA_PAYMENT_PROVIDER: ${OMNIQA_PAYMENT_PROVIDER:-none}
     OMNIQA_RAZORPAY_KEY_ID: ${OMNIQA_RAZORPAY_KEY_ID:-}
     OMNIQA_RAZORPAY_KEY_SECRET: ${OMNIQA_RAZORPAY_KEY_SECRET:-}

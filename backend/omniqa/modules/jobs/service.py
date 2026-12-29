@@ -11,7 +11,6 @@ import structlog
 from omniqa_contracts import tracing
 from omniqa_contracts.enums import (
     TERMINAL_JOB,
-    Autonomy,
     ExecutionResultStatus,
     FailureClassification,
     JobStatus,
@@ -27,6 +26,8 @@ from omniqa_contracts.protocol import (
     JobResult,
     LeasedJob,
     LeaseRequest,
+    LiveFrame,
+    LiveReply,
     NetworkPolicy,
     RepairVerifyResult,
     RepositorySource,
@@ -44,6 +45,8 @@ from ...core.errors import AppError, Conflict, Forbidden, Invalid, NotFound, Una
 from ...core.ids import new_id
 from ...core.tenancy import system_session, tenant_session
 from ...db import models as m
+from ..environments import ownership
+from . import live
 from .tokens import ExecutionClaims, issue
 
 log = structlog.get_logger()
@@ -55,6 +58,8 @@ MOBILE_SECONDS = 1200  # a cold emulator or simulator needs minutes before the f
 STATEFUL_SECONDS = 600  # generated API sequences stop on their own before this
 LOAD_MARGIN = 120  # seconds to sign in, finish open requests and upload
 QUEUE_PATIENCE = timedelta(minutes=30)
+GIVE_BACK = timedelta(minutes=4)  # after the time budget, while the execution token is still good
+HEAVY = {Operation.PERFORMANCE_LOAD, Operation.LOGIC_STATEFUL}  # better on a server than on somebody's laptop
 METERS = {"browser_seconds", "desktop_seconds", "api_requests", "load_requests", "analysis_seconds", "sandbox_seconds", "video_seconds",
           "mobile_seconds"}
 SCENARIO_OPERATIONS = {
@@ -67,7 +72,7 @@ SCENARIO_OPERATIONS = {
 def effective_permissions(env: m.Environment | None, run: m.TestRun | None) -> tuple[bool, bool]:
     """(destructive, active security tests). An environment flag is a standing approval, except in production.
     Otherwise the run must have asked for it and been approved. A run can always opt out."""
-    if env is None:
+    if env is None or not ownership.proven(env):
         return False, False
     config = (run.config if run else None) or {}
     approved = bool(run and run.approved_by)
@@ -115,7 +120,7 @@ def _policy(project: m.Project, env: m.Environment | None, run: m.TestRun | None
     if operation == Operation.PERFORMANCE_LOAD:
         budget.timeout_seconds = input.seconds + LOAD_MARGIN
     return JobPolicy(
-        policy_id=env.id if env else None, autonomy=Autonomy(project.autonomy), allow_destructive=destructive,
+        policy_id=env.id if env else None, autonomy=ownership.autonomy(project, env), allow_destructive=destructive,
         allow_security_active=active, allowed_apps=list(env.allowed_apps) if env else [],
         is_production=bool(env and env.is_production),
         network=NetworkPolicy(allowed_hosts=list(dict.fromkeys(hosts)), allow_private=agent_id is not None), budget=budget,
@@ -139,6 +144,8 @@ def enqueue(db: Session, *, organization_id: str, project_id: str, run_id: str |
     env = _own(db, m.Environment, environment_id, organization_id) if environment_id else None
     run = _own(db, m.TestRun, run_id, organization_id) if run_id else None
     agent_id = agent_id or (env.agent_id if env else None)
+    if agent_id and env and agent_id == env.agent_id and operation in HEAVY and ownership.reached_from_cloud(db, env):
+        agent_id = None
     if run and run.config.get("untrusted") and (account_roles or getattr(input, "source", None)):
         raise Forbidden("Runs for pull requests from forks get no test accounts and no source code.", code="untrusted_run")
     policy = _policy(project, env, run, agent_id, operation, input)
@@ -176,6 +183,7 @@ def _allow_load(db: Session, policy: JobPolicy, env: m.Environment | None, run: 
     from ..checks.service import load_limits
     from ..usage.service import remaining_budget
 
+    ownership.need(env, "Load tests")
     limits = load_limits(db, env, run, base_url)
     left = remaining_budget(db, organization_id=env.organization_id, project_id=env.project_id)["load_requests"]
     most = limits.max_requests_per_second * limits.max_seconds
@@ -330,12 +338,24 @@ def heartbeat(c: ExecutionClaims) -> HeartbeatReply:
     with tenant_session(c.org_id) as db:
         job = _leased(db, c, lock=True)
         run = db.get(m.TestRun, job.run_id) if job.run_id else None
-        paused = bool(run and run.pause_requested)
+        held = live.held(job.id) and m.now() < c.deadline + GIVE_BACK
+        paused = bool(run and run.pause_requested) or held
         cancel = (job.status != JobStatus.LEASED or bool(run and run.cancel_requested)
                   or (m.now() > c.deadline and not paused))
         if job.status == JobStatus.LEASED:
             job.lease_expires_at = m.now() + timedelta(seconds=LEASE_SECONDS)
-        return HeartbeatReply(cancel=cancel, pause=paused and not cancel, lease_expires_at=job.lease_expires_at or m.now())
+        return HeartbeatReply(cancel=cancel, pause=paused and not cancel, lease_expires_at=job.lease_expires_at or m.now(),
+                              watch=bool(run) and live.watched(run.id))
+
+
+def live_exchange(c: ExecutionClaims, frame: LiveFrame) -> LiveReply:
+    with tenant_session(c.org_id) as db:
+        job = _leased(db, c)
+        if job.status != JobStatus.LEASED or not job.run_id:
+            return LiveReply(watch=False, held=False)
+        run_id, operation = job.run_id, job.operation
+    reply = live.exchange(run_id, c.job_id, operation, frame)
+    return reply if m.now() < c.deadline + GIVE_BACK else reply.model_copy(update={"held": False, "inputs": []})
 
 
 def record_events(c: ExecutionClaims, events: list[JobEvent]) -> None:
@@ -362,6 +382,7 @@ def complete(c: ExecutionClaims, result: JobResult) -> str:
             return job.status
         _finish(db, job, _checked(db, job, result))
         status = job.status
+    live.forget(c.run_id, c.job_id)
     _wake(c.job_id, c.org_id)
     return status
 
@@ -383,7 +404,8 @@ def _checked(db: Session, job: m.TestJob, r: JobResult) -> JobResult:
             RepairVerifyResult.model_validate(r.output)
         elif job.operation == Operation.LOGIC_STATEFUL:
             StatefulResult.model_validate(r.output)
-        elif job.operation in (Operation.BROWSER_DISCOVER, Operation.MOBILE_DISCOVER, Operation.REPOSITORY_ANALYZE):
+        elif job.operation in (Operation.BROWSER_DISCOVER, Operation.MOBILE_DISCOVER, Operation.DESKTOP_DISCOVER,
+                               Operation.REPOSITORY_ANALYZE):
             if r.output.get("bundle_evidence_id") not in own:
                 raise ValueError("did not upload its bundle")
         elif job.operation in (Operation.DATABASE_CHECK, Operation.PERFORMANCE_LOAD, Operation.SECURITY_SCAN):

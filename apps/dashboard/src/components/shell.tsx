@@ -98,7 +98,7 @@ function FirstOrganization() {
 }
 
 const orgNav = [
-  { to: "/", label: "Overview", end: true }, { to: "/projects", label: "Projects", end: true }, { to: "/quality", label: "Quality" }, { to: "/settings", label: "Organization" },
+  { to: "/", label: "Overview", end: true }, { to: "/test", label: "Test an app" }, { to: "/projects", label: "Projects", end: true }, { to: "/quality", label: "Quality" }, { to: "/computer", label: "This computer" }, { to: "/settings", label: "Organization" },
 ];
 const projectNav = [
   { to: "", label: "Overview", end: true }, { to: "discovery", label: "Discovery" }, { to: "graph", label: "Architecture" },

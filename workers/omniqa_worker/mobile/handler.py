@@ -263,6 +263,7 @@ class Session(desktop.Session):
         except DriverError as e:
             self.ctx.event("log", f"No screenshot: {self.safe(str(e))}", code=e.code)
             return None
+        self.ctx.live.show(png, 0, 0, mime_type="image/png")
         return self.upload(EvidenceType.SCREENSHOT, "image/png", self.safe(label), png, step_index=index)
 
 

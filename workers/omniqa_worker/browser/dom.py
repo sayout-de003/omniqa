@@ -97,6 +97,7 @@ INVENTORY = "() => {" + COMMON + r"""
     const kind = kindOf(e), name = nameOf(e), attrs = {};
     for (const a of ['min','max','step','minlength','maxlength','pattern','accept','placeholder','autocomplete','aria-expanded','aria-haspopup','target','download'])
       if (e.hasAttribute(a)) attrs[a] = e.getAttribute(a).slice(0, 200);
+    if (e.tagName === 'SELECT' && e.value) attrs.selected = e.value.slice(0, 200);
     let form = e.form ? forms.indexOf(e.form) : -1;
     return { kind, name, role: roleOf(e, kind), css: css(e), test_id: e.dataset.testid || e.dataset.test || null,
       test_attr: e.dataset.testid ? 'data-testid' : 'data-test', label: labelOf(e),

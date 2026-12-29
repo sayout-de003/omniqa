@@ -32,7 +32,7 @@ async function mock(page: Page) {
 }
 
 const screens: [string, string][] = [["/", "Acme"], ["/projects/p1", "Shop"], ["/projects/p1/findings", "Findings"], ["/projects/p1/graph", "Architecture"], ["/projects/p1/scenarios/new", "Write a scenario"], ["/sign-in", "Sign in"],
-  ["/projects/p1/checks", "Checks"], ["/projects/p1/connect", "Connections"], ["/projects/p1/test-data", "Test data"], ["/projects/p1/maintenance", "Maintenance"], ["/projects/p1/visual", "Visual baselines"], ["/projects/p1/reports/period", "Report for a period"], ["/quality", "Quality"], ["/settings/integrations", "Organization"]];
+  ["/projects/p1/checks", "Checks"], ["/projects/p1/connect", "Connections"], ["/projects/p1/test-data", "Test data"], ["/projects/p1/maintenance", "Maintenance"], ["/projects/p1/visual", "Visual baselines"], ["/projects/p1/reports/period", "Report for a period"], ["/quality", "Quality"], ["/test", "Test an app"], ["/computer", "This computer"], ["/settings/integrations", "Organization"]];
 for (const scheme of ["light", "dark"] as const)
   for (const [path, title] of screens)
     test(`${path} in ${scheme}: loads, fits the screen, passes axe`, async ({ page }) => {

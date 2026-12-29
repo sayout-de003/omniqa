@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...db import models as m
+from ..environments import ownership
 from ..knowledge_graph.capabilities import of_endpoint
 from ..knowledge_graph.paths import area
 from ..scenarios.generators import Facts, SourceRoute
@@ -238,6 +239,8 @@ def plan_stateful(db: Session, run_id: str) -> str | None:
 
     if project.autonomy == Autonomy.OBSERVE:
         return no("The project is in Observe mode.")
+    if not ownership.proven(env):
+        return no(f"Nobody has proved that {ownership.site(env)} is yours.")
     if env.is_production:
         return no("Generated sequences never run against a production environment.")
     agent = db.get(m.WorkerAgent, env.agent_id) if env.agent_id else None

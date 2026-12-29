@@ -19,6 +19,7 @@ from ..knowledge_graph.paths import area, is_admin, match, segments
 from .build import (
     UNIQUE,
     accepted,
+    changes_access,
     check,
     click,
     fill_form,
@@ -151,7 +152,7 @@ def form_scenarios(f: Facts) -> Iterator[ScenarioSpec]:
     for p in f.pages:
         for form in p.forms:
             identity = (form.purpose, form.method, form.action, tuple(c.field_name or c.name for c in form.fields))
-            if form.submit is None or not f.usable(p) or identity in done:
+            if form.submit is None or not f.usable(p) or identity in done or changes_access(form):
                 continue
             done.add(identity)
             if form.purpose == "search":

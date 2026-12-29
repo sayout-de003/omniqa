@@ -4,11 +4,17 @@ Claude Code, opencode, Antigravity and other agents that speak MCP can work with
 application, looks for gaps and writes tests. OmniQA acts: it runs them, reproduces failures and keeps the evidence.
 No model API key is needed in OmniQA. The agent uses its own sign-in, which OmniQA never sees.
 
+## With the OmniQA app
+
+In the app for Mac or Windows, open **This computer** and press **Connect Claude Code**. That makes a key, adds OmniQA to your
+Claude Code, and **Ask Claude** then opens it with a question. See `docs/DESKTOP_APP.md`. The rest of this page is for other setups.
+
 ## Set up
 
 1. OmniQA must be running somewhere, and the `omniqa` command must be installed where the agent runs. It is a small client:
    the tests run on the OmniQA server.
 2. In OmniQA, create an API key with only these permissions: `projects:read`, `scenarios:write`, `runs:execute`.
+   To let the agent add applications as well: `projects:write`, `environments:manage`.
 3. Put the key into the shell without showing it, then connect one of the agents:
 
 ```sh
@@ -24,6 +30,8 @@ opencode mcp add omniqa -- omniqa mcp
 without adding tests or starting runs.
 
 Then ask, for example: *Use OmniQA to test the project Shop like a senior tester. Find what the existing scenarios miss.*
+
+While a run works, the agent can look at its screen (`see_live_browser`) and act in it (`use_live_browser`).
 
 ## Limits
 

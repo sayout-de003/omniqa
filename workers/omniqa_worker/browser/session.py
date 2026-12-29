@@ -29,6 +29,7 @@ from ..runtime import JobContext
 from .dom import EFFECTS, FINGERPRINT
 from .downloads import SizeGuard
 from .network import Traffic
+from .stage import CONCEAL, BrowserStage
 
 SENSITIVE = ("input[type=password], input[autocomplete$='-password' i], input[autocomplete='one-time-code'], "
              "input[name*='passw' i], input[id*='passw' i], input[name*='secret' i], input[name*='token' i]")
@@ -114,6 +115,7 @@ class BrowserSession:
             if self.phone:
                 self._be_a_phone()
             self.new_context()
+            self.ctx.live.stage = BrowserStage(self)
         except PlaywrightError as e:
             if self.guard:
                 self.guard.close()
@@ -128,6 +130,7 @@ class BrowserSession:
         if self._owner:
             self._close_context()
             return False
+        self.ctx.live.stage = None
         try:
             self._close_context()
             self.browser.close()
@@ -165,6 +168,8 @@ class BrowserSession:
         self.context.set_default_timeout(8000)
         self.context.set_default_navigation_timeout(25000)
         self.context.add_init_script(EFFECTS)
+        if self.browser_name == "chromium":
+            self.context.add_init_script(CONCEAL % SENSITIVE)
         if self.init_script:
             self.context.add_init_script(self.init_script)
         if self.browser_name != "chromium":
@@ -372,6 +377,7 @@ class BrowserSession:
             pass
         end, quiet = time.monotonic() + cap, 0
         while time.monotonic() < end and quiet < 4:
+            self.ctx.live.refresh()
             now = time.monotonic()
             busy = any(now - t < 4 and r.resource_type in ("document", "xhr", "fetch", "script")
                        for r, t in list(self._pending.items()))

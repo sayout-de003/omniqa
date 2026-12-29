@@ -90,4 +90,7 @@ def test_a_run_leaves_out_scenarios_of_other_environments():
     other = SimpleNamespace(base_url="", allowed_apps=["com.other"])
     assert not belongs_elsewhere("android", phone, app) and not belongs_elsewhere(None, site, web)
     assert belongs_elsewhere("android", phone, web) and belongs_elsewhere(None, site, app)
+    desktop = spec("desktop", {"action": "launch_app", "app": APP})
+    assert not belongs_elsewhere(None, phone, desktop) and belongs_elsewhere("android", phone, desktop)
+    assert belongs_elsewhere(None, other, desktop) and belongs_elsewhere(None, phone, web)
     assert belongs_elsewhere("ios", phone, app) and belongs_elsewhere("android", other, app)

@@ -30,7 +30,8 @@ def run(*steps, allowed=(APP,)):
             "key": "greeter", "title": "Greeter", "category": "functional", "adapter": "desktop",
             "steps": [{"title": "Start", "do": {"action": "launch_app", "app": APP}}, *steps]}),
         policy=JobPolicy(network={"allowed_hosts": []}, allowed_apps=list(allowed)), accounts=[], usage={},
-        event=lambda *a, **k: print(a, k), upload=upload, check_cancelled=lambda: None)
+        event=lambda *a, **k: print(a, k), upload=upload, check_cancelled=lambda: None,
+        live=SimpleNamespace(show=lambda *a, **k: None))
     result = ScenarioResult.model_validate(execute_scenario(ctx))
     print(result.model_dump_json(indent=1))
     return result, uploads

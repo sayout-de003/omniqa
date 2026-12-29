@@ -28,12 +28,15 @@ from omniqa_contracts.protocol import (
     JobResult,
     LeasedJob,
     LeaseRequest,
+    LiveFrame,
+    LiveReply,
 )
 from opentelemetry.context import get_current
 from pydantic import BaseModel
 
 from .config import VERSION, WorkerConfig
 from .errors import DeadlineExceeded, InfrastructureError, JobCancelled, PolicyBlocked, WorkerError
+from .live import Live
 from .proxy import FilteringProxy
 from .redact import Redactor
 
@@ -59,6 +62,7 @@ HANDLERS: dict[Operation, Callable[["JobContext"], dict]] = {
     Operation.REPOSITORY_ANALYZE: _lazy("repo.handler:analyze"),
     Operation.REPAIR_VERIFY: _lazy("sandbox.handler:verify_repair"),
     Operation.DESKTOP_EXECUTE_SCENARIO: _lazy("desktop.handler:execute_scenario"),
+    Operation.DESKTOP_DISCOVER: _lazy("desktop.explore:discover"),
     Operation.MOBILE_EXECUTE_SCENARIO: _lazy("mobile.handler:execute_scenario"),
     Operation.MOBILE_DISCOVER: _lazy("mobile.explore:discover"),
     Operation.DATABASE_CHECK: _lazy("database.handler:check"),
@@ -122,6 +126,10 @@ class ControlPlane:
         self._call("POST", f"/jobs/{j.job.job_id}/events", j.execution_token, attempts=3,
                    json=[e.model_dump(mode="json") for e in events])
 
+    def live(self, j: LeasedJob, frame: LiveFrame) -> LiveReply:
+        r = self._call("POST", f"/jobs/{j.job.job_id}/live", j.execution_token, attempts=1, content=frame.model_dump_json())
+        return LiveReply.model_validate_json(r.content)
+
     def upload(self, j: LeasedJob, meta: EvidenceMeta, data: bytes) -> EvidenceReceipt:
         r = self._call("POST", f"/jobs/{j.job.job_id}/evidence", j.execution_token,
                        data={"meta": meta.model_dump_json()}, files={"file": ("evidence", data, meta.mime_type)})
@@ -167,6 +175,7 @@ class JobContext:
         self.lease_lost = False
         self.shutting_down = False
         self._deadline = time.monotonic() + self.policy.budget.timeout_seconds
+        self.live = Live(lambda frame: api.live(leased, frame))
         self._events: list[JobEvent] = []
         self._events_lock = threading.Lock()
 
@@ -182,16 +191,22 @@ class JobContext:
         return self._deadline - time.monotonic()
 
     def check_cancelled(self) -> None:
-        """Call between units of work. Blocks while the run is paused; paused time does not use the budget."""
-        paused_at = time.monotonic() if self._pause.is_set() else None
-        while self._pause.is_set() and not self._cancel.is_set():
-            time.sleep(0.25)
+        """Call between units of work. Blocks while the run is paused or a person has taken over; that time does not use
+        the budget."""
+        self.live.refresh()
+        paused_at = time.monotonic() if self._waits() else None
+        while self._waits() and not self._cancel.is_set():
+            if not self.live.act():
+                time.sleep(0.25)
         if paused_at is not None:
             self._deadline += time.monotonic() - paused_at
         if self._cancel.is_set():
             raise JobCancelled(self._reason)
         if self.remaining_seconds() <= 0:
             raise DeadlineExceeded(f"The job reached its limit of {self.policy.budget.timeout_seconds} seconds")
+
+    def _waits(self) -> bool:
+        return self._pause.is_set() or self.live.held
 
     def cancel(self, reason: str) -> None:
         self._reason = reason
@@ -316,6 +331,7 @@ class Worker:
                     keeper = threading.Thread(target=copy_context().run, args=(self._keep_alive, leased, ctx, done),
                                               daemon=True)
                     keeper.start()
+                    threading.Thread(target=copy_context().run, args=(ctx.live.run, done), daemon=True).start()
                     log.info("job_started", operation=str(job.operation), attempt=job.attempt)
                     result.output = HANDLERS[job.operation](ctx)
                     result.ok = True
@@ -374,6 +390,7 @@ class Worker:
                     if reply.cancel:
                         ctx.cancel("The run was cancelled")
                     ctx._pause.set() if reply.pause else ctx._pause.clear()
+                    ctx.live.watch(reply.watch)
                 except LeaseLost:
                     ctx.lease_lost = True
                     ctx.cancel("The lease was lost")

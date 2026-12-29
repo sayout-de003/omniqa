@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).parent.parent
 ADMIN = os.environ.get("OMNIQA_TEST_ADMIN_URL", "postgresql://postgres:postgres@127.0.0.1:5432/postgres")
 os.environ.update({
-    "OMNIQA_ENV": "test", "OMNIQA_MASTER_KEY": "test-master-key-" + "x" * 32,
+    "OMNIQA_ENV": "test", "OMNIQA_REQUIRE_SITE_PROOF": "false", "OMNIQA_MASTER_KEY": "test-master-key-" + "x" * 32,
     "OMNIQA_TOKEN_SIGNING_KEY": "test-signing-key-" + "x" * 32, "OMNIQA_CLOUD_WORKER_KEY": "test-worker-key-" + "x" * 32,
     "OMNIQA_REDIS_URL": os.environ.get("OMNIQA_REDIS_URL", "redis://127.0.0.1:6379/15"),
 })

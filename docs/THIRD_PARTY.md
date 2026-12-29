@@ -32,6 +32,24 @@ Its limit: one process, in the order of hundreds of requests per second. It repo
 | PostgreSQL client 16 | PostgreSQL licence | apt.postgresql.org | `pg_dump` and `pg_restore` in the backup image, as separate programs |
 | Docker 29 (rootless daemon, client) | Apache-2.0 | Docker Hub, pinned by digest | Repair sandbox, separate containers and program |
 
+## Distributed in the desktop app
+
+| Item | License | Source | Use |
+| --- | --- | --- | --- |
+| Electron 45.8.2 | MIT, with Chromium and Node.js under their own licences | npm | The window, and Node.js for the drivers. Its licence files are in the app |
+| electron-builder 26.18.0 | MIT | npm | Makes the installers, not part of them |
+| PyInstaller 6.22.3 | GPL-2.0 with an exception for the programs it packs | PyPI | Packs the tester. Its starter is in the app, which the exception allows |
+| koffi 3.5.1 | MIT | npm | Calls to macOS from the desktop driver |
+| Appium 2.19.0, UiAutomator2 and XCUITest drivers | Apache-2.0 | npm | Mobile tests |
+
+Playwright's browser is downloaded by the app and not distributed with it.
+
+## Used by the online setup
+
+| Item | License | Source | Use |
+| --- | --- | --- | --- |
+| Caddy 2.11.9 | Apache-2.0 | Docker Hub, pinned by digest | TLS and certificates |
+
 ## Used for sign-in
 
 | Item | License | Source | Use |

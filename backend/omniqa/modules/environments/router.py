@@ -5,11 +5,13 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from ...core.config import get_settings
 from ...core.context import Ctx, require
 from ...core.errors import Conflict, Forbidden, Invalid, NotFound
 from ...core.pagination import Page, PageOut, paginate
 from ...db.models import Application, Environment, Project, TestAccount, WorkerAgent
-from . import service
+from ..auth.service import rate_limit
+from . import ownership, service
 
 router = APIRouter()
 Role = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,59}$")]
@@ -59,6 +61,17 @@ class EnvironmentOut(EnvironmentFields):
     state: str
     state_detail: str
     created_at: datetime
+
+
+class OwnershipOut(BaseModel):
+    needed: bool = Field(description="False for addresses that only your own computers can reach")
+    proven: bool = Field(description="While false, OmniQA only looks at this site: no forms, no security or load tests")
+    host: str
+    method: str = Field("", description="file or dns")
+    verified_at: datetime | None = None
+    file_url: str = Field("", description="Put `value` at this address")
+    txt_name: str = Field("", description="Or create a TXT record with this name and `value`. It covers subdomains as well")
+    value: str = ""
 
 
 class LoginRecipe(BaseModel):
@@ -193,6 +206,47 @@ def check_environment(environment_id: str, ctx: Annotated[Ctx, Depends(require("
     job = service.start_check(ctx.db, row)
     ctx.audit("environment.check_started", "environment", row.id, project_id=row.project_id)
     return CheckOut(job_id=job.id, state=row.state)
+
+
+def _ownership(ctx: Ctx, env: Environment, *, create: bool) -> OwnershipOut:
+    from ..sso.service import txt_name
+
+    host = ownership.site(env)
+    if not host or not get_settings().require_site_proof:
+        return OwnershipOut(needed=False, proven=True, host=host)
+    if found := ownership.find(ctx.db, env):
+        return OwnershipOut(needed=True, proven=True, host=host, method=found.method, verified_at=found.verified_at)
+    if not create:
+        return OwnershipOut(needed=True, proven=False, host=host)
+    row = ownership.challenge(ctx.db, env)
+    return OwnershipOut(needed=True, proven=False, host=host, file_url=f"https://{host}{ownership.PATH}", txt_name=txt_name(host),
+                        value=ownership.value(row))
+
+
+@router.get("/environments/{environment_id}/ownership")
+def get_ownership(environment_id: str, ctx: Annotated[Ctx, Depends(require("projects:read"))]) -> OwnershipOut:
+    """Whether the site is proven to be yours."""
+    return _ownership(ctx, ctx.get(Environment, environment_id), create=False)
+
+
+@router.post("/environments/{environment_id}/ownership")
+def start_ownership(environment_id: str, ctx: Annotated[Ctx, Depends(require("environments:manage"))]) -> OwnershipOut:
+    """What to put on the site or into its DNS."""
+    return _ownership(ctx, ctx.get(Environment, environment_id), create=True)
+
+
+@router.post("/environments/{environment_id}/ownership/verify")
+def verify_ownership(environment_id: str, ctx: Annotated[Ctx, Depends(require("environments:manage"))]) -> OwnershipOut:
+    env = ctx.get(Environment, environment_id)
+    rate_limit("site-verify", ctx.org_id, limit=30, window_seconds=900)
+    if ownership.site(env) and not ownership.proven(env):
+        row = ownership.challenge(ctx.db, env)
+        wanted = ownership.value(row)
+        ctx.db.commit()  # nothing stays locked during the lookups
+        ownership.accept(row, ownership.look(row.host, wanted))
+        ctx.audit("site.verified", "environment", env.id, project_id=env.project_id, host=row.host, method=row.method)
+        ctx.db.flush()
+    return _ownership(ctx, env, create=False)
 
 
 @router.post("/projects/{project_id}/api-specifications", response_model=EnvironmentOut)

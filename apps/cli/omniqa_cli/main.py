@@ -3,8 +3,12 @@
 Exit codes: 0 passed, 1 quality gate failed, 2 no verdict (cancelled, incomplete or timed out), 3 usage or API error.
 """
 
+import json
 import os
 import signal
+import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
 from typing import Annotated, Any
@@ -26,8 +30,8 @@ def stop(message: str, code: int = ERROR) -> typer.Exit:
 
 
 class Api:
-    def __init__(self, url: str, transport: httpx.BaseTransport | None = None):
-        key = os.environ.get("OMNIQA_API_KEY", "")
+    def __init__(self, url: str, transport: httpx.BaseTransport | None = None, key: str = ""):
+        key = key or os.environ.get("OMNIQA_API_KEY", "")
         if not key:
             raise stop("Set OMNIQA_API_KEY to an API key of your organization.")
         self.http = httpx.Client(base_url=url.rstrip("/") + "/api/v1", timeout=60, transport=transport,
@@ -148,6 +152,7 @@ def agent(
     database: Annotated[bool, typer.Option(help="Allow read-only checks of databases this computer can reach")] = False,
     name: Annotated[str | None, typer.Option(help="Name shown in OmniQA")] = None,
     browser: Annotated[str, typer.Option(help="chromium, firefox or webkit")] = "chromium",
+    with_app: Annotated[bool, typer.Option(hidden=True, help="Stop when standard input closes")] = False,
     api_url: ApiUrl = DEFAULT_URL,
 ) -> None:
     """Run the local agent, which tests applications that only this computer can reach.
@@ -160,7 +165,7 @@ def agent(
     token = os.environ.get("OMNIQA_AGENT_TOKEN") or typer.prompt("Agent token", hide_input=True)
     operations = [*CLOUD_OPERATIONS, Operation.REPOSITORY_ANALYZE, Operation.SECURITY_SCAN, Operation.PERFORMANCE_LOAD]
     if desktop:
-        operations.append(Operation.DESKTOP_EXECUTE_SCENARIO)
+        operations += [Operation.DESKTOP_EXECUTE_SCENARIO, Operation.DESKTOP_DISCOVER]
     if mobile:
         operations += [Operation.MOBILE_EXECUTE_SCENARIO, Operation.MOBILE_DISCOVER]
     if repair:
@@ -183,6 +188,13 @@ def agent(
 
     for s in (signal.SIGINT, signal.SIGTERM):
         signal.signal(s, interrupt)
+    if with_app:  # the desktop app started this. When it ends, even by a crash, nobody is left to show what happens here
+        def follow() -> None:
+            sys.stdin.read()
+            worker.stop()
+            worker.abort()
+
+        threading.Thread(target=follow, daemon=True).start()
     typer.echo(f"Agent connected to {api_url}. Shared folders: {', '.join(map(str, path or [])) or 'none'}")
     worker.run_forever()
 
@@ -190,12 +202,58 @@ def agent(
 @app.command()
 def mcp(
     read_only: Annotated[bool, typer.Option(help="The agent may look, but not add tests or start runs")] = False,
+    settings: Annotated[Path | None, typer.Option(help="JSON file with `url` and `key`, instead of the environment. Keep it private")] = None,
     api_url: ApiUrl = DEFAULT_URL,
 ) -> None:
     """Let an AI agent such as Claude Code, opencode or Antigravity work with OmniQA. The agent starts this command itself."""
     from .mcp import serve
 
-    serve(Api(api_url).http, read_only=read_only)
+    if settings is None:
+        api = Api(api_url)
+    else:
+        try:
+            given = json.loads(settings.read_text("utf-8"))
+            api = Api(given["url"], key=given["key"])
+        except (OSError, ValueError, KeyError, TypeError):
+            raise stop("Claude is not connected to OmniQA any more. Connect it again in the OmniQA app.") from None
+    serve(api.http, read_only=read_only)
+
+
+@app.command()
+def install_browser(
+    browser: Annotated[str, typer.Option(help="chromium, firefox or webkit")] = "chromium",
+) -> None:
+    """Download the browser that the tests run in. It is separate from the browsers you use."""
+    from playwright._impl._driver import compute_driver_executable, get_driver_env
+
+    if browser not in ("chromium", "firefox", "webkit"):
+        raise stop("Choose chromium, firefox or webkit.")
+    small = ["--only-shell"] if browser == "chromium" else []
+    done = subprocess.run([*compute_driver_executable(), "install", *small, browser], env=get_driver_env(), check=False)  # noqa: S603
+    raise typer.Exit(ERROR if done.returncode else 0)
+
+
+@app.command(hidden=True)
+def check_install() -> None:
+    """For the packaged app: loads everything that is otherwise loaded only when a job needs it."""
+    import importlib
+    import pkgutil
+    from pathlib import Path as File
+
+    import omniqa_worker
+    from omniqa_worker.browser.audit import axe_source
+    from omniqa_worker.repo import languages
+    from playwright._impl._driver import compute_driver_executable
+
+    for module in pkgutil.walk_packages(omniqa_worker.__path__, "omniqa_worker."):
+        if not module.name.endswith("__main__"):
+            importlib.import_module(module.name)
+    for name in languages._MODULES:
+        languages.parse(name, b"x")
+    missing = [f for f in compute_driver_executable() if not File(f).exists()]
+    if missing or len(axe_source()) < 1000:
+        raise stop(f"Incomplete: {missing}")
+    typer.echo("complete")
 
 
 if __name__ == "__main__":

@@ -98,7 +98,8 @@ def valid_value(c: ControlInfo) -> str | None:
     """A value a correct form accepts, or None when the control needs no input."""
     if c.kind == "select":
         real = [o for o in c.options if o.strip() and not re.match(r"(?i)^(--|select|choose|please|all\b|any\b)", o.strip())]
-        return real[0] if real else None
+        now = c.attributes.get("selected")  # another choice could change a record that others need
+        return now if now in real else real[0] if real else None
     if c.kind not in ("input", "textarea"):
         return None
     kind, text = c.input_type or "text", hint(c)
@@ -124,6 +125,13 @@ def valid_value(c: ControlInfo) -> str | None:
     if re.search(r"\b(sku|code|slug|username|user name|handle|id)\b", text) or (limit and limit < 24):
         return UNIQUE
     return f"Omniqa {UNIQUE}"
+
+
+def changes_access(form: FormInfo) -> bool:
+    """Only sets what an existing account may do. Using it could take the rights of a test account away."""
+    fields = [c for c in form.fields if c.input_type != "hidden"]
+    return bool(fields) and all(c.kind in ("select", "checkbox", "radio") for c in fields) and any(
+        re.search(r"\b(roles?|permissions?|privileges?|access)\b", re.sub(r"[_-]", " ", hint(c))) for c in fields)
 
 
 def fill_step(c: ControlInfo, value: str) -> Step:

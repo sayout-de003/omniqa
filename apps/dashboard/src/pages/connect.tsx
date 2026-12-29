@@ -3,6 +3,7 @@ import { ep } from "../api/endpoints";
 import { useAction, useCan, useGet, useList } from "../api/hooks";
 import type { Agent, Application, DeploymentTrigger, Environment, Integration, Page, Repository, RepositoryWebhook, TestAccount } from "../api/types";
 import { isMobileApp, MobileApp, MobileBuilds, MobileSettingsForm } from "../components/mobile";
+import { OwnershipView } from "../components/ownership";
 import { ResetHookView } from "../components/reset-hook";
 import { StartConfigurationView } from "../components/start-configuration";
 import { Button, ButtonLink, Check, Code, Confirm, CopyValue, Dialog, Empty, Facts, FormError, ListTable, Load, PageHeader, Panel, SecretOnce, SelectField, Status, Tag, TextArea, TextField, Time } from "../components/ui";
@@ -26,6 +27,7 @@ export function Connect() {
   const [kind, setKind] = useState<Kind | null>(null);
   const [webhookFor, setWebhookFor] = useState<Repository | null>(null);
   const [resetFor, setResetFor] = useState<Environment | null>(null);
+  const [ownerFor, setOwnerFor] = useState<Environment | null>(null);
   const [startFor, setStartFor] = useState<Repository | null>(null);
   const [mobileFor, setMobileFor] = useState<Environment | null>(null);
   const [accountsFor, setAccountsFor] = useState<Environment | null>(null);
@@ -56,7 +58,7 @@ export function Connect() {
             { head: "Allowed", cell: (e) => [e.allow_destructive && "Deleting data", e.allow_security_active && "Active security tests"].filter(Boolean).join(", ") || "Safe tests only" },
             { head: "Actions", cell: (e) => <div className="flex gap-1">
               <Button look="quiet" onClick={() => act.mutate({ path: ep.environmentCheck(e.id) })} disabled={!can("environments:manage")}>Check</Button>
-              <Button look="quiet" onClick={() => setAccountsFor(e)}>Test accounts</Button>{e.base_url && <Button look="quiet" onClick={() => setResetFor(e)}>Reset data</Button>}{isMobile(e) && <Button look="quiet" onClick={() => setMobileFor(e)}>Build and device</Button>}{can("environments:manage") && <Confirm look="quiet" label="Remove" title={`Remove ${e.name}?`} text="Its test accounts, runs and visual baselines are deleted." confirm="Remove environment" onConfirm={() => act.mutate({ method: "DELETE", path: ep.environment(e.id) })} />}</div> },
+              <Button look="quiet" onClick={() => setAccountsFor(e)}>Test accounts</Button>{e.base_url && <><Button look="quiet" onClick={() => setOwnerFor(e)}>Ownership</Button><Button look="quiet" onClick={() => setResetFor(e)}>Reset data</Button></>}{isMobile(e) && <Button look="quiet" onClick={() => setMobileFor(e)}>Build and device</Button>}{can("environments:manage") && <Confirm look="quiet" label="Remove" title={`Remove ${e.name}?`} text="Its test accounts, runs and visual baselines are deleted." confirm="Remove environment" onConfirm={() => act.mutate({ method: "DELETE", path: ep.environment(e.id) })} />}</div> },
           ]} />
         </Panel>
         <Panel title="Source code" flush>
@@ -70,6 +72,7 @@ export function Connect() {
         <DeploymentTriggers projectId={id} envs={envs.items} repos={repos.items} />
       </div>
       <Dialog title={`Reset data of ${resetFor?.name ?? ""}`} open={resetFor !== null} onClose={() => setResetFor(null)}>{resetFor && <ResetHookView env={resetFor} />}</Dialog>
+      <Dialog title={`Ownership of ${ownerFor?.name ?? ""}`} open={ownerFor !== null} onClose={() => setOwnerFor(null)}>{ownerFor && <OwnershipView env={ownerFor} />}</Dialog>
       <Dialog title={`How ${startFor?.full_name ?? ""} starts`} open={startFor !== null} onClose={() => setStartFor(null)}>{startFor && <StartConfigurationView repo={startFor} envs={envs.items} />}</Dialog>
       <Dialog title={`Build and device for ${mobileFor?.name ?? ""}`} open={mobileFor !== null} onClose={() => setMobileFor(null)}>{mobileFor && <MobileSettingsForm env={envs.items.find((e) => e.id === mobileFor.id) ?? mobileFor} done={() => setMobileFor(null)} />}</Dialog>
       <Dialog title={`Webhook of ${webhookFor?.full_name ?? ""}`} open={webhookFor !== null} onClose={() => setWebhookFor(null)}>{webhookFor && <Webhook repo={webhookFor} />}</Dialog>

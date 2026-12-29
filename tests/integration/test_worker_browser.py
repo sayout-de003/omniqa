@@ -64,6 +64,12 @@ class Site(http.server.BaseHTTPRequestHandler):
             self.page("<h1>Members only</h1><p>Welcome ana@example.com</p>")
         elif path == "/members":
             self.reply(303, headers={"Location": "/login"})
+        elif path == "/team":
+            self.page("""nonav<h1>Team</h1><form method=post action=/team><label>Role <select name=role><option>staff</option>
+              <option selected>manager</option></select></label><label>Plan <select name=plan><option value="">Choose</option><option>basic</option></select></label>
+              <label>Email <input type=email name=email value="ana@example.com"></label><label>Note <input name=note></label>
+              <label><input type=radio name=shift value=day>Day</label><label><input type=radio name=shift value=night checked>Night</label>
+              <button>Save</button></form>""")
         elif path == "/wide":
             self.page('<h1>Wide</h1><div style="width:3000px">wide</div><img src=data:, width=9 height=9><input>')
         elif path == "/tools":
@@ -107,6 +113,9 @@ class Site(http.server.BaseHTTPRequestHandler):
                 self.reply(303, headers={"Location": "/members", "Set-Cookie": "session=ok; Path=/"})
             else:
                 self.page("<p role=alert>Wrong</p><form method=post><input type=email name=email><input type=password name=password></form>")
+        elif self.path == "/team":
+            self.log.append(("TEAM", parse_qs(body)))
+            self.page("<h1>Saved</h1>")
         elif self.path == "/notes":
             self.notes.insert(0, parse_qs(body)["text"][0])
             self.reply(303, headers={"Location": "/notes"})
@@ -294,6 +303,13 @@ def test_exploration(lab):
     assert b["external_origins"] == ["https://elsewhere.example"] and b["login_ok"] == {"member": True}
 
 
+def test_exploring_keeps_what_a_form_already_holds(lab):
+    discover(lab.make(Operation.BROWSER_DISCOVER, {"mode": "targeted", "focus_urls": ["/team"]}))
+    sent = next(x for kind, x in lab.log if kind == "TEAM")
+    assert sent["role"] == ["manager"] and sent["email"] == ["ana@example.com"] and sent["shift"] == ["night"]
+    assert sent["plan"] == ["basic"] and sent["note"][0].startswith("QA ")
+
+
 def test_observe_mode_sends_no_write_except_the_login(lab):
     discover(lab.make(Operation.BROWSER_DISCOVER, {"roles": ["member"]}, autonomy="observe"))
     assert {x for x in lab.log if x[0] == "POST"} == {("POST", "/login")}
@@ -405,3 +421,36 @@ def test_another_browser(lab):
     assert run(None)["status"] == run("webkit")["status"] == "passed"
     r = run("firefox")
     assert (r["status"], r["environment"]["browser"]) == ("failed", "firefox")
+
+
+def test_a_person_watches_and_takes_over(lab):
+    from omniqa_contracts.protocol import LiveInput, LiveReply
+    from omniqa_worker.browser.session import BrowserSession
+
+    ctx = lab.make(Operation.BROWSER_DISCOVER, {}, autonomy="observe")
+    frames = []
+    ctx.live._send = lambda f: frames.append(f) or LiveReply(watch=True, held=False)
+    with BrowserSession(ctx, lab.base) as s:
+        ctx.live.watch(True)
+        s.goto("/login")
+        for _ in range(20):
+            ctx.check_cancelled()
+            s.page.wait_for_timeout(50)
+        frame = ctx.live._frame
+        assert frame and frame.data and frame.control and frame.url.endswith("/login")
+
+        box = s.page.locator("input[type=email]").bounding_box()
+        x, y = (box["x"] + 5) / s.viewport[0], (box["y"] + 5) / s.viewport[1]
+        posts = len([e for e in lab.log if e[0] == "POST"])
+        ctx.live._held.set()
+        ctx.live._inputs.extend([LiveInput(kind="click", x=x, y=y), LiveInput(kind="text", text="ana@example.com"),
+                                 LiveInput(kind="key", text="Enter"), LiveInput(kind="goto", text="https://elsewhere.example.org/")])
+        assert ctx.live.act()
+        # Observe mode binds a person as well, and so do the allowed hosts.
+        assert len([e for e in lab.log if e[0] == "POST"]) == posts
+        assert "elsewhere" not in s.page.url
+        s.goto("/login")
+        ctx.live._inputs.extend([LiveInput(kind="click", x=x, y=y), LiveInput(kind="text", text="ana")])
+        ctx.live.act()
+        assert s.page.locator("input[type=email]").input_value() == "ana"
+    assert ctx.live.stage is None

@@ -201,7 +201,7 @@ def _add_checks(x: _Run, out: dict[str, Tally]) -> None:
 def _add_exploration(x: _Run, out: dict[str, Tally]) -> None:
     t, H = out[D.EXPLORATORY], m.MissionHypothesis
     for status in x.db.scalars(select(m.TestJob.status).where(m.TestJob.run_id == x.run.id, m.TestJob.operation.in_(
-            [Operation.BROWSER_DISCOVER, Operation.MOBILE_DISCOVER]))):
+            [Operation.BROWSER_DISCOVER, Operation.MOBILE_DISCOVER, Operation.DESKTOP_DISCOVER]))):
         t.add("passed" if status == "completed" else "blocked", why="The exploration did not finish.")
     real = {f.id for f in x.real}
     for outcome, finding_id in x.db.execute(select(H.outcome, H.finding_id).join(m.Mission, m.Mission.id == H.mission_id).where(

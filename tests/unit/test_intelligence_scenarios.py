@@ -120,6 +120,22 @@ def proposal(**kw):
     return ProposedScenario(**base | kw)
 
 
+def test_a_dropdown_keeps_its_choice():
+    role = field("role", kind="select", input_type=None, options=["staff", "manager"], attributes={"selected": "manager"})
+    assert valid_value(role) == "manager"
+    assert valid_value(role.model_copy(update={"attributes": {"selected": "gone"}})) == "staff"
+
+
+@pytest.mark.parametrize("fields, tested", [
+    ([], False), ([field("active", kind="checkbox", input_type="checkbox")], False), ([field("name", required=True)], True)])
+def test_the_access_of_an_existing_account_is_left_alone(fields, tested):
+    role = field("role", kind="select", input_type=None, options=["staff", "manager"], attributes={"selected": "manager"})
+    page = PageState(key="u", url="https://shop.example.com/admin/users", route="/admin/users", roles=["admin"], status=200,
+                     forms=[form("access", "create", [role, *fields])])
+    keys = {s.key for s in generate(Facts(discovery(pages=[page])))}
+    assert any(k.startswith("form./admin/users") for k in keys) is tested
+
+
 def test_model_proposals_can_only_use_what_was_discovered():
     inv = Inventory(Facts(discovery()))
     good = inv.build(proposal())

@@ -3,6 +3,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router";
 import { ep } from "../api/endpoints";
 import { useAction, useCan, useGet, useList } from "../api/hooks";
 import type { Environment, Finding, GatePolicy, Project, ProjectOverviewData, Run, Schedule, TrendPoint, Workspace } from "../api/types";
+import { AskClaude } from "../components/ask-claude";
 import { Outcomes } from "../components/outcomes";
 import { StartRun } from "../components/start-run";
 import { Button, ButtonLink, Check, Code, Confirm, ConfidenceTag, Dialog, Empty, FormError, ListTable, Load, PageHeader, Panel, SelectField, SeverityTag, Stat, Stats, Status, Table, Tag, TextArea, TextField, TextLink, Time } from "../components/ui";
@@ -64,7 +65,7 @@ export function ProjectOverview() {
   const p = project.data;
   return (
     <>
-      <PageHeader title={p?.name ?? "Project"} meta={p && <><Status value={p.state} /><span>Autonomy: {words(p.autonomy)}</span></>} actions={!!q.data?.environments.length && <StartRun projectId={id} />} />
+      <PageHeader title={p?.name ?? "Project"} meta={p && <><Status value={p.state} /><span>Autonomy: {words(p.autonomy)}</span></>} actions={!!q.data?.environments.length && <><AskClaude question={`Use OmniQA. Test the project "${p?.name ?? id}" (${id}) like a careful tester: find its important parts, write tests for them, run them, and explain every bug you find.`} /><StartRun projectId={id} /></>} />
       <Load q={q}>{(o) => !o.environments.length ? (
         <Panel><Empty title="Connect something to test" action={<ButtonLink look="primary" to="connect">Connect an application</ButtonLink>}>Start with a web address. You can add source code and test accounts afterwards.</Empty></Panel>
       ) : (

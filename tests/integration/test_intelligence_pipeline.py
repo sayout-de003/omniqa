@@ -244,6 +244,15 @@ def test_a_scenario_of_an_agent_is_marked_and_only_assumes(org, client):
         assert all(a["oracle"] == "heuristic" or a["kind"] == "no_server_error" for s in version.spec["steps"] for a in s["assertions"])
 
 
+def test_the_history_of_a_scenario_says_why_it_was_blocked(org, client):
+    made = client.post(f"/api/v1/projects/{org.project_id}/scenarios", headers=org.headers, json={"spec": MANUAL}).json()["id"]
+    with tenant_session(org.org_id) as db:
+        execute(db, org, new_run(db, org), db.get(m.Scenario, made), "blocked", summary="Step 2 (Save): No element matches")
+        db.commit()
+    seen = client.get(f"/api/v1/scenarios/{made}/executions", headers=org.headers).json()["items"][0]
+    assert seen["status"] == "blocked" and seen["summary"] == "Step 2 (Save): No element matches"
+
+
 def test_changed_files_select_the_affected_scenarios(org):
     with tenant_session(org.org_id) as db:
         analyze(db, org)

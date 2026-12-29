@@ -73,3 +73,35 @@ def test_what_an_agent_expects_is_an_assumption():
             {"kind": "no_server_error", "oracle": "universal"}]}]})
     found = assumed(spec)
     assert [a.oracle for a in found.steps[0].assertions] == ["heuristic", "heuristic", "universal"] and found.rule_keys == []
+
+
+def test_a_live_picture_reaches_the_model_as_an_image():
+    def answer(r: httpx.Request) -> httpx.Response:
+        if r.method == "POST":
+            return httpx.Response(204)
+        return httpx.Response(200, json={"jobs": [], "job_id": "job_1", "number": 1, "held": None,
+                                         "frame": {"mime_type": "image/jpeg", "data": "QUJD", "width": 1, "height": 1, "url": "https://x"}})
+
+    out = io.StringIO()
+    http = httpx.Client(base_url="http://omniqa.test/api/v1", transport=httpx.MockTransport(answer))
+    calls = [use("see_live_browser", run_id="run_1"), use("use_live_browser", run_id="run_1", job_id="job_1", give_back=True)]
+    serve(http, source=io.StringIO("\n".join(json.dumps({"jsonrpc": "2.0"} | c) for c in calls)), target=out)
+    seen, given_back = (json.loads(x)["result"] for x in out.getvalue().splitlines())
+    assert seen["content"][0] == {"type": "image", "data": "QUJD", "mimeType": "image/jpeg"}
+    assert "QUJD" not in seen["content"][1]["text"] and not seen["isError"]
+    assert json.loads(given_back["content"][0]["text"]) == {"given_back": True}
+
+
+def test_adding_an_application_says_what_is_still_missing(talk):
+    talk.calls.clear()
+
+    def answer(r: httpx.Request) -> httpx.Response:
+        if r.url.path.endswith("/projects"):
+            return httpx.Response(201, json={"id": "proj_1"})
+        return httpx.Response(422, json={"error": {"message": "This address is not on the public internet."}})
+
+    out = io.StringIO()
+    http = httpx.Client(base_url="http://omniqa.test/api/v1", transport=httpx.MockTransport(answer))
+    serve(http, source=io.StringIO(json.dumps({"jsonrpc": "2.0"} | use("add_application", name="Shop", url="http://localhost"))), target=out)
+    result = json.loads(out.getvalue())["result"]
+    assert result["isError"] and "proj_1" in result["content"][0]["text"] and "public internet" in result["content"][0]["text"]

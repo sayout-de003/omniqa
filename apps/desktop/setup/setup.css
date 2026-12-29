@@ -1,0 +1,9 @@
+:root { color-scheme: light dark; font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 24rem; margin: 18vh auto 0; padding: 0 1.5rem; }
+h1 { font-size: 1.4rem; margin: 0 0 .5rem; }
+form { display: grid; gap: .4rem; margin-top: 1.5rem; }
+label { font-weight: 600; }
+input, button { font: inherit; padding: .5rem .7rem; border: 1px solid GrayText; border-radius: 6px; }
+button { margin-top: .4rem; background: #2457d6; border-color: #2457d6; color: #fff; }
+button:disabled { opacity: .6; }
+#problem { color: light-dark(#b3261e, #ffb4ab); margin: 0; min-height: 1.5em; }

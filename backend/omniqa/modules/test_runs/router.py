@@ -9,16 +9,18 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from omniqa_contracts.enums import TERMINAL_RUN
+from omniqa_contracts.protocol import LiveFrame, LiveInput
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from ...core.context import Ctx, require
-from ...core.errors import Forbidden, Invalid
+from ...core.errors import Conflict, Forbidden, Invalid, NotFound
 from ...core.events import listener, run_channel
 from ...core.pagination import Page, paginate
 from ...core.tenancy import tenant_session
 from ...db import models as m
 from ...workflows.client import signal_run
+from ..jobs import live
 from . import service
 
 router = APIRouter()
@@ -260,6 +262,73 @@ def approve(run_id: str, ctx: Annotated[Ctx, Depends(require("runs:approve_sensi
     ctx.db.commit()
     service.start_workflow(run)
     return _out(run)
+
+
+# ---------------------------------------------------------------- live view
+class LiveJob(BaseModel):
+    job_id: str
+    operation: str
+    control: bool = Field(description="A person can take over this one")
+
+
+class LiveOut(BaseModel):
+    jobs: list[LiveJob] = Field(description="Tests of this run that send pictures now")
+    job_id: str | None
+    number: int = Field(description="Send it as `after` with the next question")
+    frame: LiveFrame | None = Field(description="Null when there is nothing newer than `after`")
+    held: Literal["you", "someone"] | None = Field(description="Who has taken over")
+
+
+class LiveTake(BaseModel):
+    job_id: str
+
+
+class LiveInputs(LiveTake):
+    inputs: list[LiveInput] = Field(min_length=1, max_length=50)
+
+
+def _live_job(ctx: Ctx, run_id: str, job_id: str) -> m.TestJob:
+    job = ctx.get(m.TestJob, job_id)
+    if job.run_id != ctx.get(m.TestRun, run_id).id:
+        raise NotFound("TestJob not found")
+    return job
+
+
+@router.get("/test-runs/{run_id}/live")
+def live_view(run_id: str, ctx: Reader, job_id: Annotated[str | None, Query(max_length=60)] = None,
+              after: Annotated[int, Query(ge=0)] = 0) -> LiveOut:
+    """The newest picture of what the run is doing. Ask a few times a second. Pictures start some seconds after the first."""
+    run = ctx.get(m.TestRun, run_id)
+    if run.status in TERMINAL_RUN:
+        return LiveOut(jobs=[], job_id=None, number=0, frame=None, held=None)
+    ctx.db.commit()  # the connection goes back before Redis is asked
+    v = live.view(run_id, ctx.principal.id, agent=ctx.principal.kind == "api_key", job_id=job_id, after=after)
+    held = None if v.holder is None else "you" if v.holder == ctx.principal.id else "someone"
+    return LiveOut(jobs=[LiveJob(**j) for j in v.jobs], job_id=v.job_id, number=v.number, frame=v.frame, held=held)
+
+
+@router.post("/test-runs/{run_id}/live/take", status_code=204)
+def live_take(run_id: str, body: LiveTake, ctx: Runner) -> None:
+    """The test waits, and `live/input` acts in its browser until `live/release`. The project's rules still apply."""
+    job = _live_job(ctx, run_id, body.job_id)
+    if job.status != "leased":
+        raise Conflict("This test is not running any more.")
+    live.take(job.id, ctx.principal.id, agent=ctx.principal.kind == "api_key")
+    ctx.audit("run.taken_over", "test_run", run_id, job_id=job.id)
+    service.emit(ctx.db, run_id, "live.taken", "A person has taken over." if ctx.principal.kind == "user" else
+                 "An AI agent has taken over.", {}, job_id=job.id)
+
+
+@router.post("/test-runs/{run_id}/live/release", status_code=204)
+def live_release(run_id: str, body: LiveTake, ctx: Runner) -> None:
+    job = _live_job(ctx, run_id, body.job_id)
+    live.release(job.id, ctx.principal.id)
+    service.emit(ctx.db, run_id, "live.released", "OmniQA goes on from here.", {}, job_id=job.id)
+
+
+@router.post("/test-runs/{run_id}/live/input", status_code=204)
+def live_input(run_id: str, body: LiveInputs, ctx: Runner) -> None:
+    live.send(_live_job(ctx, run_id, body.job_id).id, ctx.principal.id, body.inputs)
 
 
 def _events(org_id: str, run_id: str, after: int, limit: int = 500) -> tuple[list[EventOut], str]:

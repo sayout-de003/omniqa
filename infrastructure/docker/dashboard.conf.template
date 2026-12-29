@@ -30,5 +30,10 @@ server {
     proxy_set_header X-Forwarded-Proto $scheme;
   }
   location /assets/ { expires 1y; }
+  # Installers of the desktop app. compose.online.yml mounts them; without them this answers 404.
+  location /downloads/ {
+    root /srv;
+    try_files $uri =404;
+  }
   location / { try_files $uri /index.html; }
 }

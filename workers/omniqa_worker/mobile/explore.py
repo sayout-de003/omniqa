@@ -60,6 +60,8 @@ def target_for(controls: list[dict], c: dict) -> Target | None:
 
 
 class Explorer:
+    family, verb, risky = "mobile", "Tap", RISKY  # desktop apps are explored the same way, with other words
+
     def __init__(self, ctx, device: Device):
         self.ctx, self.device = ctx, device
         self.screens: dict[str, Screen] = {}
@@ -97,7 +99,7 @@ class Explorer:
             infos.append(ControlInfo(
                 kind=_KINDS.get(c["role"], "other"), name=(c["name"] or c["placeholder"])[:200], target=target,
                 input_type="password" if c["secure"] else "text" if typed else None, field_name=c["test_id"] or None,
-                disabled=not c["enabled"], destructive_hint=bool(RISKY.search(f"{c['name']} {c['test_id'].replace('_', ' ')}")),
+                disabled=not c["enabled"], destructive_hint=bool(self.risky.search(f"{c['name']} {c['test_id'].replace('_', ' ')}")),
                 attributes={"scrolls": "true"} if c["scrolls"] else {}))
         try:
             shot = self.ctx.upload(type=EvidenceType.SCREENSHOT, mime_type="image/png", label=f"Screen {title or route}",
@@ -215,7 +217,7 @@ class Explorer:
         if after not in self.screens:
             self.record(after, controls, [*screen.path, info.target])
         self.bundle.transitions.append(Transition(from_key=screen.page.key, to_key=self.screens[after].page.key,
-                                                  action=f"tap {info.name or info.target.test_id}", target=info.target))
+                                                  action=f"{self.verb.lower()} {info.name or info.target.test_id}", target=info.target))
 
     def recover(self, screen: Screen | None, info: ControlInfo | None) -> bool:
         """Whether the app had crashed. It is recorded, and the walk goes on from the start."""
@@ -230,15 +232,15 @@ class Explorer:
     def crashed(self, what: str, screen: Screen | None, info: ControlInfo | None) -> None:
         route = screen.page.route if screen else "/"
         name = (info.name or info.target.test_id or "a control") if info else ""
-        where = f"when {name!r} on {route} is tapped" if info else "while it was explored" if self.screens else "when it starts"
-        key = f"mobile.crash:{route}:{slug(name) or 'start'}"
+        where = f"when {name!r} on {route} is {'tapped' if self.verb == 'Tap' else 'clicked'}" if info else "while it was explored" if self.screens else "when it starts"
+        key = f"{self.family}.crash:{route}:{slug(name) or 'start'}"
         if any(o.key == key for o in self.bundle.observations):
             return
         path = [*(screen.path if screen else []), *([info.target] if info else [])]
         self.bundle.observations.append(Observation(
             key=key, kind="app_crash", title=f"The app crashes {where}", detail=what[:4000],
             page_url=f"app://{self.ctx.input.app_id}{route}", severity=Severity.HIGH,
-            reproduction=["Start the app", *(f"Tap {t.description or t.name or t.test_id}" for t in path)],
+            reproduction=["Start the app", *(f"{self.verb} {t.description or t.name or t.test_id}" for t in path)],
             target=info.target if info else None,
             data={"expected": "The app keeps running", "actual": what.splitlines()[0][:500],
                   "path": [t.model_dump(mode="json", exclude_none=True) for t in path], "known_path": bool(info or not self.screens)}))
