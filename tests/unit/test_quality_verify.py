@@ -174,8 +174,8 @@ def test_requests_of_one_moment_are_judged_as_themselves():
     def send(url, role="ann"):
         return {"action": "http_request", "method": "POST", "url": url, "auth_role": role}
 
-    s = spec({"do": send("/orders", "admin")}, {"do": {"action": "together", "requests": [send("/seats")] * 2}},
-             {"do": {"action": "together", "requests": [send("/seats"), send("/rooms")]}}, adapter="api")
+    s = spec(step("http_request", method="POST", url="/orders", auth_role="admin"), step("together", requests=[send("/seats")] * 2),
+             step("together", requests=[send("/seats"), send("/rooms")]), adapter="api")
     assert verify._request(s, 1).url == "/seats" and verify.role_at(s, 1) == "ann"
     assert verify._request(s, 2) is None  # it is not known which of the two the check is about
 

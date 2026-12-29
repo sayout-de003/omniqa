@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings">Settings</string>
+    <item name="name" type="id" />
+    <item name="pin" type="id" />
+    <item name="greet" type="id" />
+    <item name="greeting" type="id" />
+    <item name="help" type="id" />
+    <item name="crash" type="id" />
+    <item name="settings" type="id" />
+    <item name="dark_mode" type="id" />
+</resources>

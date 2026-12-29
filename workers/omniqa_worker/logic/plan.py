@@ -125,6 +125,8 @@ def simpler(plan: Plan) -> list[Plan]:
     """Shorter or plainer versions, the most promising first."""
     last = plan[-1].uid
     out = [p for c in reversed(plan[:-1]) if (p := without(plan, c.uid)) and p[-1].uid == last]
+    # One after the other shows more than at one moment, and what follows no longer builds on the effect of the error.
+    out += [[*plan[:i], replace(c, twice="again"), *plan[i + 1 :]] for i, c in enumerate(plan) if c.twice == "together"]
     for i, c in enumerate(plan):
         if c.twice:
             out.append([*plan[:i], replace(c, twice=""), *plan[i + 1 :]])
