@@ -85,6 +85,16 @@ The scores of buggyshop stay comparable. Its match rules, the list of classifica
 unchanged, and its `false_positives.precision` still counts every unmatched improvement. The newer gates use
 `claims.precision`, which leaves honest advice out.
 
+### With Claude Code
+
+`--brain claude` lets Claude Code work on the project after the first run, as a customer would: through MCP, with the key of the app. In
+`white_box` it may also read the copy of the application. It has no shell and no web, its file tools stay in that folder, and it is not
+told that defects were seeded. The result then has three rows from the same run: OmniQA alone, with Claude, and after the checker, which
+leaves out what the checker calls no defect. On the twin only the number of claims counts.
+
+In GitHub Actions, choose `brain: claude`. It needs the secret `ANTHROPIC_API_KEY`, and `budget` limits what each job may spend. The gates do
+not change. A specialist role stays in the guide only when it raises these numbers over at least three runs. That has not been measured yet.
+
 ### Gates
 
 `gate.yaml` holds for buggyshop and `gate_applications.yaml` for the others. Both were chosen before any result existed; the

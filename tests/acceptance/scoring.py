@@ -135,6 +135,22 @@ def score_claims(manifest: dict[str, Any], claims: list[Claim]) -> dict[str, Any
     }
 
 
+def stage(manifest: dict[str, Any], claims: list[Claim]) -> dict[str, Any]:
+    """The same few numbers at each step of one run, so that the steps can be compared."""
+    real = [c for c in claims if c.classification not in NOT_CLAIMS and c.classification not in ADVICE]
+    hits = [[d for d in manifest["defects"] if matches(c, d["match"])] for c in real]
+    return {"detected": len({d["id"] for hit in hits if _specific(manifest, hit) for d in hit}), "seeded": len(manifest["defects"]),
+            **score_claims(manifest, claims)["claims"]}
+
+
+def stages_to_markdown(stages: dict[str, dict[str, Any]], twin: bool) -> str:
+    """On the twin every claim is wrong, so only their number says something."""
+    lines = ["", "## With Claude Code as the brain", "", "| Step | Defects detected | Claims | Precision |", "| --- | --- | --- | --- |"]
+    for name, x in stages.items():
+        lines.append(f"| {name} | {'–' if twin else str(x['detected']) + ' of ' + str(x['seeded'])} | {x['count']} | {'–' if twin else pct(x['precision'])} |")
+    return "\n".join([*lines, ""])
+
+
 def _specific(manifest: dict[str, Any], hit: list[dict[str, Any]]) -> bool:
     """In the manifests that name their application, a finding that fits more than two defects is too vague to count."""
     return bool(hit) and ("application" not in manifest or len(hit) <= 2)

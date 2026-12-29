@@ -13,6 +13,13 @@ on:
         options: [white_box, black_box, twin, all]
         default: white_box
       minutes: {description: "Time limit of one run, in minutes", default: "30"}
+      brain:
+        description: "claude: Claude Code works on it too. Needs the secret ANTHROPIC_API_KEY and costs money for each job"
+        type: choice
+        options: [none, claude]
+        default: none
+      model: {description: "Model of Claude Code. Empty: its default", default: ""}
+      budget: {description: "Most US dollars for Claude in each job", default: "5"}
   # Turn on once a manual run passes end to end:
   # schedule:
   #   - cron: "17 2 * * *"
@@ -38,7 +45,7 @@ jobs:
 
   benchmark:
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.mode == 'twin' && 50 || 90 }}
+    timeout-minutes: ${{ inputs.brain == 'claude' && 155 || matrix.mode == 'twin' && 50 || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -67,13 +74,20 @@ jobs:
           server start-dev --ip 0.0.0.0 --headless
       - run: pip install -c infrastructure/constraints.txt -e '.[worker,dev]'
       - run: playwright install --with-deps chromium
+      - name: Install Claude Code
+        if: inputs.brain == 'claude'
+        run: npm install --global @anthropic-ai/claude-code@2.1.358
       - name: Run the benchmark
         env:
+          ANTHROPIC_API_KEY: ${{ inputs.brain == 'claude' && secrets.ANTHROPIC_API_KEY || '' }}
+          BRAIN: ${{ inputs.brain || 'none' }}
+          MODEL: ${{ inputs.model }}
+          BUDGET: ${{ inputs.budget || '5' }}
           # GitHub's Ubuntu image blocks the user namespaces that Chromium's sandbox needs.
           OMNIQA_WORKER_CHROMIUM_SANDBOX: "false"
           MINUTES: ${{ inputs.minutes || '30' }}
         run: |
-          python tests/acceptance/benchmark.py --application ${{ matrix.application }} --mode ${{ matrix.mode }} --minutes "$MINUTES"
+          python tests/acceptance/benchmark.py --application ${{ matrix.application }} --mode ${{ matrix.mode }} --minutes "$MINUTES" --brain "$BRAIN" --model "$MODEL" --budget "$BUDGET"
       - name: Publish the result
         if: always()
         run: |

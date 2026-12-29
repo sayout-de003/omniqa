@@ -585,7 +585,8 @@ class Finding(Base, TenantRow):
     assignee_id: Mapped[str | None] = opt("users")
     impact: Mapped[str] = mapped_column(Text, default="")  # for the business or the user
     dimension: Mapped[str] = mapped_column(String(20), default="")  # quality.Dimension
-    # {verdict: upheld | doubtful | rejected, checks: [{name, passed, detail}]}, by defect_intelligence/verify.py
+    # {verdict: upheld | doubtful | rejected, checks: [{name, passed, detail}]}, by defect_intelligence/verify.py.
+    # `reviews` beside them are what an AI agent thinks of it, see defect_intelligence/reviews.py
     verification: Mapped[dict[str, Any]] = mapped_column(default=dict)
 
 
@@ -1137,6 +1138,24 @@ class Annotation(Base, TenantRow):
     kind: Mapped[str] = mapped_column(String(20))  # intended | risk | note
     text: Mapped[str] = mapped_column(Text)
     author_id: Mapped[str | None] = opt("users")
+
+
+class ProjectQuestion(Base, TenantRow):
+    """What an AI agent could not know from the application or its code. It is asked once, and the answer is kept."""
+
+    __tablename__ = "project_questions"
+    __table_args__ = (UniqueConstraint("project_id", "key"),)
+    id: Mapped[str] = pk("ques")
+    project_id: Mapped[str] = ref("projects")
+    feature_id: Mapped[str | None] = opt("discovered_features")
+    rule_id: Mapped[str | None] = opt("business_rules")  # the rule that the answer became
+    key: Mapped[str] = mapped_column(String(64))  # digest of the text
+    text: Mapped[str] = mapped_column(Text)
+    why: Mapped[str] = mapped_column(Text, default="")
+    options: Mapped[list[str]] = mapped_column(default=list)
+    status: Mapped[str] = mapped_column(String(20), default="open")  # open | answered | skipped
+    answer: Mapped[str] = mapped_column(Text, default="")
+    decided_by: Mapped[str | None] = opt("users")
 
 
 class Walkthrough(Base, TenantRow):

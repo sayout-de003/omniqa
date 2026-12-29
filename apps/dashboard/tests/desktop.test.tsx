@@ -118,7 +118,7 @@ describe("this computer", () => {
     const { calls } = open("/computer", { ...as, "POST /api-keys": { status: 201, body: { id: "k1", token: "omni_secret" } }, "DELETE /api-keys/k1": { status: 204 }, "GET /integrations/local-agents": { body: agent([]) } });
     await userEvent.click(await screen.findByRole("button", { name: "Connect Claude Code" }));
     await waitFor(() => expect(sent(calls, "DELETE", "/api-keys/k1")).toHaveLength(1));
-    expect(sent(calls, "POST", "/api-keys")[0]!.body).toMatchObject({ scopes: ["projects:read", "projects:write", "environments:manage", "scenarios:write", "runs:execute"] });
+    expect(sent(calls, "POST", "/api-keys")[0]!.body).toMatchObject({ scopes: ["projects:read", "projects:write", "environments:manage", "scenarios:write", "runs:execute", "reports:read"] });
   });
   it("is registered once and handed to the app", async () => {
     const door = app({ agentId: null });

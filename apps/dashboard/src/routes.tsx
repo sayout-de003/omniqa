@@ -8,6 +8,7 @@ import { Connect } from "./pages/connect";
 import { Discovery } from "./pages/discovery";
 import { FindingDetail, Findings } from "./pages/findings";
 import { GraphPage } from "./pages/graph";
+import { Knowledge } from "./pages/knowledge";
 import { Maintenance } from "./pages/maintenance";
 import { Overview } from "./pages/overview";
 import { ProjectOverview, ProjectSettings, Projects } from "./pages/project";
@@ -73,6 +74,7 @@ export const routes: RouteObject[] = [{
             { path: "test-data", element: <TestData /> },
             { path: "test-data/:datasetId", element: <DatasetPage /> },
             { path: "maintenance", element: <Maintenance /> },
+            { path: "knowledge", element: <Knowledge /> },
             { path: "graph", element: <GraphPage /> },
             { path: "scenarios", element: <Scenarios /> },
             { path: "scenarios/new", element: <ScenarioNew /> },

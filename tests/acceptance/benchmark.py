@@ -9,6 +9,9 @@ Twin mode runs the corrected variant once: whatever is claimed there is a false 
 The project is set up through the data model, because connecting an application has its own integration tests. From the
 start of the run on, everything goes through the product.
 
+With --brain claude, Claude Code works on the project after the first run, see brain.py. The result then also compares OmniQA alone,
+with Claude, and after the checker.
+
 Needs PostgreSQL, Redis and Temporal (see .github/workflows/benchmark.yml). It starts many processes and a browser, so
 it refuses to run outside CI unless --allow-local is given.
 """
@@ -25,6 +28,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import brain
 import httpx
 import psycopg
 import scoring
@@ -124,6 +128,7 @@ def create_project(app: Application, source: Path | None) -> dict[str, str]:
 
     api_key, api_hash = new_token("oq")
     agent_token, agent_hash = new_token("oqa")
+    brain_key, brain_hash = new_token("oq")
     with system_session() as db:
         org = m.Organization(name="Benchmark", slug=new_id("bench"))
         user = m.User(email="benchmark@example.com", name="Benchmark")
@@ -140,7 +145,8 @@ def create_project(app: Application, source: Path | None) -> dict[str, str]:
                             budgets={"timeout_seconds": 600, "max_actions": 250, "max_states": 80})
         db.add_all([m.Membership(**owned, user_id=user.id, role_id=role.id), project,
                     m.ApiKey(**owned, name="benchmark", token_hash=api_hash, token_hint=api_key[-4:],
-                             scopes=sorted(DEFAULT_ROLES["owner"]), created_by=user.id)])
+                             scopes=sorted(DEFAULT_ROLES["owner"]), created_by=user.id),
+                    m.ApiKey(**owned, name="Claude", token_hash=brain_hash, token_hint=brain_key[-4:], scopes=brain.MAY, created_by=user.id)])
         db.flush()
         # A disposable copy with seeded data, so every kind of test is allowed.
         env = m.Environment(**owned, project_id=project.id, name="staging", base_url=APP_URL, agent_id=agent.id,
@@ -161,7 +167,7 @@ def create_project(app: Application, source: Path | None) -> dict[str, str]:
             db.flush()
             repository_id = repository.id
         return {"org": org.id, "project": project.id, "environment": env.id, "repository": repository_id,
-                "api_key": api_key, "agent_token": agent_token}
+                "api_key": api_key, "agent_token": agent_token, "brain_key": brain_key}
 
 
 def execute_run(s: Stack, ids: dict[str, str], kind: str, minutes: float) -> dict:
@@ -232,7 +238,7 @@ def collect(ids: dict[str, str], first_run: str, repeat_run: str | None) -> dict
             m.ScenarioExecution.run_id == run_id, m.ScenarioExecution.purpose == "test")).all())
 
     names = ("id", "title", "classification", "severity", "key", "description", "expected", "actual", "page_url",
-             "reproduction", "source_refs", "reproduced_count", "attempted_count", "dimension")
+             "reproduction", "source_refs", "reproduced_count", "attempted_count", "dimension", "verification")
     with tenant_session(ids["org"]) as db:
         findings = [{n: getattr(f, n) for n in names} for f in db.scalars(select(m.Finding).order_by(m.Finding.id))]
         features = [{"id": f.id, "name": f.name, "key": f.key, "description": f.description, "status": f.status}
@@ -270,10 +276,18 @@ def main() -> int:
     parser.add_argument("--mode", choices=scoring.MODES, required=True)
     parser.add_argument("--out", type=Path, default=ROOT / "benchmark-results")
     parser.add_argument("--minutes", type=float, default=30, help="time limit of one run")
+    parser.add_argument("--brain", choices=["none", "claude"], default="none")
+    parser.add_argument("--model", default="", help="model of Claude Code, its own default when empty")
+    parser.add_argument("--budget", type=float, default=5, help="most US dollars that Claude may use")
+    parser.add_argument("--brain-minutes", type=float, default=60, help="time limit of Claude")
     parser.add_argument("--allow-local", action="store_true")
     args = parser.parse_args()
     if os.environ.get("CI") != "true" and not args.allow_local:
         parser.error("this starts a full stack and a browser. Run it in GitHub Actions, or pass --allow-local.")
+    # Only Claude gets this key, not the application or the services.
+    anthropic_key = os.environ.pop("ANTHROPIC_API_KEY", "")
+    if args.brain == "claude" and not anthropic_key:
+        parser.error("--brain claude needs ANTHROPIC_API_KEY")
     app, twin, with_source = APPLICATIONS[args.application], args.mode == "twin", args.mode != "black_box"
     if twin and "twin" not in app.variants:
         parser.error(f"{app.key} has no corrected twin")
@@ -305,16 +319,36 @@ def main() -> int:
 
             runs = [execute_run(s, ids, "full", args.minutes)]
             coverage = collect_coverage(ids, runs[0]["id"])
+            thinking: dict | None = None
+            if args.brain == "claude":
+                alone = collect(ids, runs[0]["id"], None)["findings"]
+                reset_sample_app(reset_token)
+                empty = work / "empty"
+                empty.mkdir()
+                private = work / "private"
+                private.mkdir(mode=0o700)
+                thinking = brain.work(ids, api_url=API_URL, key=ids["brain_key"], anthropic_key=anthropic_key, folder=copy if with_source else empty,
+                                      private=private, source=with_source, model=args.model, budget=args.budget, minutes=args.brain_minutes,
+                                      log=out / "claude.log")
+                s.check()
+                if thinking["failed"]:
+                    raise BenchmarkError(f"Claude could not work: {thinking['report'][:500]}")
+                together = collect(ids, runs[0]["id"], None)["findings"]
+                thinking["findings"] = {"OmniQA alone": alone, "With Claude": together, "After the checker": brain.kept(together)}
             if not twin:
                 reset_sample_app(reset_token)
                 runs.append(execute_run(s, ids, "regression", args.minutes))
             data = collect(ids, runs[0]["id"], None if twin else runs[1]["id"]) | {"coverage": coverage}
             check_public_api(ids, data["findings"])
 
-    (out / "raw.json").write_text(json.dumps(data, indent=2, default=str))
+    (out / "raw.json").write_text(json.dumps(data | {"brain": thinking}, indent=2, default=str))
     manifest = yaml.safe_load(app.manifest.read_text())
     gates = yaml.safe_load((HERE / ("gate.yaml" if app.key == "buggyshop" else "gate_applications.yaml")).read_text())
-    claims = [scoring.Claim(**f) for f in data["findings"]]
+
+    def claims_of(findings: list[dict]) -> list[scoring.Claim]:
+        return [scoring.Claim(**{k: v for k, v in f.items() if k != "verification"}) for f in findings]
+
+    claims = claims_of(data["findings"])
     usage = {k: float(v) for k, v in data["usage"].items()} | {"run_seconds": runs[0]["seconds"]}
     if twin:
         result = scoring.score_twin(manifest, claims, usage)
@@ -324,11 +358,18 @@ def main() -> int:
                                repeat=data["repeat"], usage=usage)
         if "rules" in manifest:
             result["coverage"] = scoring.score_coverage(manifest, **coverage, detected=set(result["defects"]["matches"]))
+    if thinking:
+        result["brain"] = {**{k: thinking[k] for k in ("stopped", "cost_usd")}, "model": args.model or "default",
+                           "stages": {name: scoring.stage(manifest, claims_of(found)) for name, found in thinking["findings"].items()}}
     failures = scoring.check_gate(result, gates[args.mode])
     (out / "result.json").write_text(json.dumps(
         {"application": app.key, "mode": args.mode, "runs": runs, "gate_failures": failures, **result}, indent=2, default=str))
     report = (scoring.twin_to_markdown(app.key, result, failures) if twin
               else scoring.to_markdown(args.mode if app.key == "buggyshop" else f"{app.key}, {args.mode}", result, failures))
+    if thinking:
+        report += scoring.stages_to_markdown(result["brain"]["stages"], twin) + f"\nClaude used about ${thinking['cost_usd'] or 0:.2f}" + (
+            " and was stopped at the time limit.\n" if thinking["stopped"] else ".\n")
+        (out / "claude.md").write_text(thinking["report"])
     (out / "result.md").write_text(report)
     print(report)
     return 1 if failures else 0

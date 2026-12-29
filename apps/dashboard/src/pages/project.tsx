@@ -2,7 +2,7 @@ import { type FormEvent, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { ep } from "../api/endpoints";
 import { useAction, useCan, useGet, useList } from "../api/hooks";
-import type { Environment, Finding, GatePolicy, Project, ProjectOverviewData, Run, Schedule, TrendPoint, Workspace } from "../api/types";
+import type { Environment, Finding, GatePolicy, Project, ProjectOverviewData, Question, Run, Schedule, TrendPoint, Workspace } from "../api/types";
 import { AskClaude } from "../components/ask-claude";
 import { Outcomes } from "../components/outcomes";
 import { StartRun } from "../components/start-run";
@@ -62,10 +62,12 @@ export function ProjectOverview() {
   const trends = useGet<TrendPoint[]>(can("reports:read") ? ep.trends(id) : null);
   const runs = useList<Run>(ep.runs(id), { limit: 5 }, { every: 15_000 });
   const findings = useList<Finding>(ep.findings(id), { status: "open", limit: 8 });
+  const questions = useList<Question>(ep.questions(id), { status: "open" });
   const p = project.data;
   return (
     <>
-      <PageHeader title={p?.name ?? "Project"} meta={p && <><Status value={p.state} /><span>Autonomy: {words(p.autonomy)}</span></>} actions={!!q.data?.environments.length && <><AskClaude question={`Use OmniQA. Test the project "${p?.name ?? id}" (${id}) like a careful tester: find its important parts, write tests for them, run them, and explain every bug you find.`} /><StartRun projectId={id} /></>} />
+      <PageHeader title={p?.name ?? "Project"} meta={p && <><Status value={p.state} /><span>Autonomy: {words(p.autonomy)}</span></>} actions={!!q.data?.environments.length && <><AskClaude question={`Use OmniQA. Test the project "${p?.name ?? id}" (${id}) like a senior tester. Call testing_guide first and follow it from start to end.`} /><StartRun projectId={id} /></>} />
+      {questions.items.length > 0 && <p className="mb-4"><TextLink to="knowledge">{questions.items.length === 1 ? "A question waits" : `${num(questions.items.length)}${questions.hasNextPage ? " or more" : ""} questions wait`} for your answer</TextLink></p>}
       <Load q={q}>{(o) => !o.environments.length ? (
         <Panel><Empty title="Connect something to test" action={<ButtonLink look="primary" to="connect">Connect an application</ButtonLink>}>Start with a web address. You can add source code and test accounts afterwards.</Empty></Panel>
       ) : (

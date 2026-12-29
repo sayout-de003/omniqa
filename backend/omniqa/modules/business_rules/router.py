@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from omniqa_contracts.quality import Provenance
 from sqlalchemy import func, select
 
@@ -9,7 +9,7 @@ from ...core.errors import NotFound
 from ...core.pagination import Page, PageOut, paginate
 from ...db.models import BusinessRule, Feature, Project
 from . import service
-from .schemas import Kind, RuleCreate, RuleOut, RulePatch, Status
+from .schemas import Kind, RuleCreate, RuleOut, RulePatch, RuleProposal, Status
 
 router = APIRouter()
 Reader = Annotated[Ctx, Depends(require("projects:read"))]
@@ -58,6 +58,20 @@ def create_rule(project_id: str, body: RuleCreate, ctx: Writer) -> RuleOut:
     r = service.create(ctx.db, organization_id=ctx.org_id, project_id=project.id, definition=body.definition, statement=body.statement,
                        feature_id=body.feature_id, user_id=ctx.principal.user_id)
     ctx.audit("rule.create", "business_rule", r.id, project_id=project.id, kind=r.kind, statement=r.statement)
+    return _answer(ctx, r)
+
+
+@router.post("/projects/{project_id}/rules/proposals", status_code=201)
+def propose_rule(project_id: str, body: RuleProposal, ctx: Writer, response: Response) -> RuleOut:
+    """For AI agents. The rule is an assumption until a person confirms it. A rule that is known already is returned with status 200."""
+    project = ctx.get(Project, project_id)
+    r, new = service.propose(ctx.db, organization_id=ctx.org_id, project_id=project.id, definition=body.definition, statement=body.statement,
+                             feature_id=body.feature_id, basis=body.basis, confidence=body.confidence,
+                             places=[p.model_dump(mode="json") for p in body.source_refs])
+    if new:
+        ctx.audit("rule.propose", "business_rule", r.id, project_id=project.id, kind=r.kind, statement=r.statement)
+    else:
+        response.status_code = 200
     return _answer(ctx, r)
 
 

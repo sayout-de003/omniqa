@@ -19,7 +19,7 @@ from ...db.models import (
     RepairProposal,
     Scenario,
 )
-from . import classify, compatibility, counting, service
+from . import classify, compatibility, counting, reviews, service
 
 router = APIRouter()
 
@@ -47,6 +47,7 @@ class FindingOut(BaseModel):
     assignee_id: str | None
     dimension: str = Field("", description="quality.Dimension")
     verdict: str = Field("", description="Of the second look: upheld, doubtful or rejected. Empty = not looked at")
+    agent_leaning: str = Field("", description="Of the newest review by an AI agent: defect, not_a_defect or unclear. It decides nothing")
     same_cause_as: str | None = Field(None, description="The finding that counts for this cause")
     counts: bool = Field(True, description="False for rejected findings, advice, intended behaviour and repeated causes")
     created_at: datetime
@@ -55,7 +56,7 @@ class FindingOut(BaseModel):
 
 def _out(f: Finding) -> FindingOut:
     return FindingOut.model_validate(f, from_attributes=True).model_copy(update={
-        "verdict": (f.verification or {}).get("verdict", ""), "same_cause_as": (f.root_cause or {}).get(counting.LINK), "counts": counting.counts(f)})
+        "verdict": (f.verification or {}).get("verdict", ""), "agent_leaning": reviews.leaning(f), "same_cause_as": (f.root_cause or {}).get(counting.LINK), "counts": counting.counts(f)})
 
 
 class FindingList(BaseModel):
@@ -81,7 +82,7 @@ class FindingDetail(FindingOut):
     remediation: str
     dismiss_reason: str
     impact: str
-    verification: dict[str, Any] = Field(description="verdict, reason, checks [{name, passed, detail}], before, opinion")
+    verification: dict[str, Any] = Field(description="verdict, reason, checks [{name, passed, detail}], before, opinion, reviews")
     evidence: list[EvidenceRef]
     repair_proposal_ids: list[str]
 
@@ -197,6 +198,16 @@ def verify(finding_id: str, ctx: Annotated[Ctx, Depends(require("runs:execute"))
     ctx.db.commit()
     start_workflow(run)
     return VerifyStarted(run_id=run.id)
+
+
+@router.post("/findings/{finding_id}/reviews", status_code=201)
+def review(finding_id: str, body: reviews.ReviewIn, ctx: Annotated[Ctx, Depends(require("scenarios:write"))]) -> FindingDetail:
+    """What an AI agent thinks after it tried to prove the finding wrong. People see it beside the finding, and they decide."""
+    f = _get(ctx, finding_id)
+    reviews.add(f, body)
+    ctx.audit("finding.review", "finding", f.id, leaning=body.leaning)
+    ctx.db.flush()
+    return _detail(ctx, f)
 
 
 @router.post("/findings/{finding_id}/dismiss")

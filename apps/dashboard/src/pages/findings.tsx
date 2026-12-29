@@ -2,7 +2,8 @@ import { type ReactNode, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { ep } from "../api/endpoints";
 import { useAction, useCan, useGet, useList, useSession } from "../api/hooks";
-import type { Finding, Member, Repair, SourceRef } from "../api/types";
+import type { Finding, FindingReview, Member, Repair, SourceRef } from "../api/types";
+import { AskClaude } from "../components/ask-claude";
 import { EvidenceList } from "../components/evidence";
 import { Issues } from "../components/issues";
 import { AiTag, Button, Code, ConfidenceTag, Dialog, Empty, EvidenceLevelTag, Facts, FormError, ListTable, Load, PageHeader, Panel, Pre, SelectField, SeverityTag, Status, TextArea, TextField, TextLink, Time } from "../components/ui";
@@ -12,6 +13,8 @@ import { useProjectId } from "./project";
 const CLASSES = ["confirmed_bug", "potential_bug", "regression", "security_vulnerability", "performance_degradation", "visual_defect", "accessibility_defect", "infrastructure_failure", "environment_failure", "flaky_test", "configuration_issue", "unverified"];
 const STATUSES = ["open", "triaged", "fixed", "verified_fixed", "dismissed"];
 const LEVELS = ["critical", "high", "medium", "low", "info"];
+
+const leanings: Record<FindingReview["leaning"], string> = { defect: "Claude checked it: a real bug", not_a_defect: "Claude checked it: probably not a bug", unclear: "Claude checked it: not clear" };
 
 export function Findings() {
   const id = useProjectId();
@@ -28,7 +31,7 @@ export function Findings() {
           <TextField label="Search" type="search" value={f.q} onChange={(e) => set("q", e.target.value)} />{pick("status", "Status", STATUSES)}{pick("severity", "Severity", LEVELS)}{pick("confidence", "Confidence", ["high", "medium", "low"])}{pick("classification", "Type", CLASSES)}
         </div>
         <ListTable q={q} label="Findings" empty={<Empty title="No findings">Nothing matches these filters. Findings only cover what has been tested.</Empty>} columns={[
-          { head: "Finding", wide: true, cell: (x) => <TextLink to={x.id}>{x.title}</TextLink> }, { head: "Severity", cell: (x) => <SeverityTag value={x.severity} /> }, { head: "Confidence", cell: (x) => <ConfidenceTag value={x.confidence} /> },
+          { head: "Finding", wide: true, cell: (x) => <><TextLink to={x.id}>{x.title}</TextLink>{x.agent_leaning && x.agent_leaning !== "defect" && <p className="text-muted">{leanings[x.agent_leaning as FindingReview["leaning"]]}</p>}</> }, { head: "Severity", cell: (x) => <SeverityTag value={x.severity} /> }, { head: "Confidence", cell: (x) => <ConfidenceTag value={x.confidence} /> },
           { head: "Type", cell: (x) => <Status value={x.classification} /> }, { head: "Status", cell: (x) => <Status value={x.status} /> }, { head: "First seen", cell: (x) => <Time value={x.created_at} /> },
         ]} />
       </Panel>
@@ -64,6 +67,7 @@ function View({ f }: { f: Finding }) {
       <PageHeader title={f.title} back={{ to: `${base}/findings`, label: "Findings" }}
         meta={<><SeverityTag value={f.severity} /><span className="inline-flex gap-1.5">Confidence: <ConfidenceTag value={f.confidence} /></span><Status value={f.classification} /><Status value={f.status} /></>}
         actions={<>
+          {!closed && <AskClaude question={`Use OmniQA. Call testing_guide with role checker and follow it for finding ${f.id} of project ${projectId}.`} />}
           {can("runs:execute") && f.status !== "dismissed" && f.scenario_id && <Button busy={verify.isPending} onClick={() => verify.mutate({ path: ep.findingAction(f.id, "verify") })}>Test again</Button>}
           {can("repairs:propose") && !closed && f.source_refs.length > 0 && <Button look="primary" busy={propose.isPending} onClick={() => propose.mutate({ path: ep.propose(f.id), body: {} })}>Propose a fix</Button>}
           {write && !closed && <Button onClick={() => setDismissing(true)}>Dismiss</Button>}
@@ -78,6 +82,7 @@ function View({ f }: { f: Finding }) {
             {f.reproduction.length ? <ol className="grid list-decimal gap-1 pl-5">{f.reproduction.map((s, i) => <li key={i}>{stepText(s)}</li>)}</ol> : <p className="text-muted">No steps were recorded.</p>}
             <p className="mt-3 text-muted">{f.attempted_count ? `Reproduced in ${num(f.reproduced_count)} of ${num(f.attempted_count)} attempts.` : "OmniQA has not tried to reproduce this yet."}</p>
           </Panel>
+          {!!f.verification?.reviews?.length && <Panel title="Second look by Claude"><ul className="grid gap-4">{f.verification.reviews.map((r, i) => <li key={i}><Review r={r} old={r.run_id !== f.last_run_id} /></li>)}</ul></Panel>}
           <Panel title="Evidence" flush>{f.evidence?.length ? <EvidenceList items={f.evidence} /> : <Empty title="No evidence attached" />}</Panel>
           <Panel title="Likely cause" actions={write && <Button look="quiet" busy={act.isPending} onClick={() => act.mutate({ path: ep.findingAction(f.id, "investigate") })}>Investigate again</Button>}>
             {cause.text ? <div className="grid gap-3"><div className="flex flex-wrap gap-4">{cause.evidence_level && <EvidenceLevelTag value={cause.evidence_level} />}{cause.confidence && <span className="inline-flex gap-1.5">Confidence: <ConfidenceTag value={cause.confidence} /></span>}</div>
@@ -115,6 +120,12 @@ function View({ f }: { f: Finding }) {
     </>
   );
 }
+const Review = ({ r, old }: { r: FindingReview; old: boolean }) => (
+  <div className="grid gap-2"><p className="flex flex-wrap gap-3 font-medium">{leanings[r.leaning]} <span className="inline-flex gap-1.5 font-normal">Confidence: <ConfidenceTag value={r.confidence} /></span><AiTag /></p>
+    <p className="text-muted"><Time value={r.at} />{old && ". This bug was tested again since then."}</p>
+    <p className="max-w-prose whitespace-pre-line">{r.reason}</p>{r.cause && <p className="max-w-prose whitespace-pre-line">Cause: {r.cause}</p>}
+    <p>What it tried:</p><ul className="list-disc pl-5">{r.tried.map((t, i) => <li key={i}>{t}</li>)}</ul>{r.source_refs.map((x, i) => <Source key={i} r={x} />)}</div>
+);
 const Source = ({ r }: { r: SourceRef }) => (
   <div className="grid gap-1"><Code>{r.path}{r.line_start ? `:${r.line_start}` : ""}{r.symbol ? ` ${r.symbol}` : ""}</Code>
     <p className="flex flex-wrap gap-3 text-muted">{r.reason}{r.confidence && <span className="inline-flex gap-1.5 text-ink">Confidence: <ConfidenceTag value={r.confidence} /></span>}</p>{r.excerpt && <Pre label={`Code from ${r.path}`}>{r.excerpt}</Pre>}</div>

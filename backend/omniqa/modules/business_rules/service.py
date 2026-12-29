@@ -32,6 +32,8 @@ from . import definitions, observed
 
 log = structlog.get_logger()
 USER_KEY = "user:"
+AGENT_KEY = "agent:"
+MOST_PROPOSED = 200  # by agents and still undecided, in one project
 CLOSED = ("rejected", "outdated")
 _ORDER = [Provenance.USER_SPECIFIED, Provenance.SOURCE_DERIVED, Provenance.OBSERVED, Provenance.INFERRED, Provenance.UNVERIFIED]
 UNREADABLE = "Business rules could not be read"  # the note of an analysis that found no rules because it failed
@@ -262,6 +264,39 @@ def create(db: Session, *, organization_id: str, project_id: str, definition: Ru
     db.flush()
     find_conflicts(db, project_id)
     return r
+
+
+def propose(db: Session, *, organization_id: str, project_id: str, definition: Rule, statement: str, feature_id: str | None, basis: str,
+            confidence: str, places: list[dict[str, Any]]) -> tuple[BusinessRule, bool]:
+    """(rule, whether it is new). A rule that an AI agent read or concluded. It stays an assumption until a person confirms it: tests use
+    it, but breaking it alone is no confirmed defect."""
+    definitions.validate(definition, statement)
+    if definitions.impossible(definition):
+        raise Invalid("No value fits this limit")
+    _check_feature(db, project_id, feature_id)
+    text = statement.strip() or definitions.describe(definition)
+
+    def said(d: Rule, sentence: str) -> str:
+        return definitions.canonical(d) + (" ".join(sentence.lower().split()) if d.type == "statement" else "")  # type: ignore[attr-defined]
+
+    rows, mine = _rows(db, project_id), said(definition, text)
+    same = [r for r in rows if said(definitions.parse(r.definition), r.statement) == mine]
+    if known := next((r for r in same if r.status not in CLOSED), None):
+        return known, False
+    if any(r.status == "rejected" for r in same):
+        raise Conflict("A person rejected this rule. Do not use it.", code="rule_rejected")
+    if sum(r.key.startswith(AGENT_KEY) and r.status == "proposed" for r in rows) >= MOST_PROPOSED:
+        raise Conflict("Too many proposed rules wait for a decision. Ask a person to go through them first.", code="too_many_proposals")
+    kind = definition.type  # type: ignore[attr-defined]
+    r = BusinessRule(organization_id=organization_id, project_id=project_id, feature_id=feature_id, kind=kind, statement=text,
+                     key=f"{AGENT_KEY}{kind}:{definitions.subject(definition)[:200]}:{hashlib.sha256(mine.encode()).hexdigest()[:10]}",
+                     definition=definitions.dump(definition), provenance=Provenance.INFERRED, status="proposed", confidence=confidence,
+                     source_refs=[{**p, "kind": "agent", "basis": basis} for p in places] or [{"kind": "agent", "basis": basis}],
+                     conflicts=[], last_result="not_tested")
+    db.add(r)
+    db.flush()
+    find_conflicts(db, project_id)
+    return r, True
 
 
 def edit(db: Session, r: BusinessRule, *, definition: Rule | None, statement: str | None, user_id: str | None) -> None:

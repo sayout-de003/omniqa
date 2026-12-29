@@ -171,6 +171,12 @@ export const ep = {
   evidence: (e: string) => `/evidence/${e}`,
   evidenceContent: (e: string) => `/evidence/${e}/content`,
 
+  questions: (p: string) => `${proj(p)}/questions`,
+  questionAction: (q: string, action: "answer" | "skip") => `/questions/${q}/${action}`,
+  rules: (p: string) => `${proj(p)}/rules`,
+  ruleAction: (p: string, r: string, action: "confirm" | "reject") => `${proj(p)}/rules/${r}/${action}`,
+  annotations: (p: string) => `${proj(p)}/annotations`,
+  annotation: (p: string, a: string) => `${proj(p)}/annotations/${a}`,
   findings: (p: string) => `${proj(p)}/findings`,
   finding: (f: string) => `/findings/${f}`,
   findingAction: (f: string, a: "investigate" | "verify" | "dismiss") => `/findings/${f}/${a}`,

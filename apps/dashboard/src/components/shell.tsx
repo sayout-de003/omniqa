@@ -101,7 +101,7 @@ const orgNav = [
   { to: "/", label: "Overview", end: true }, { to: "/test", label: "Test an app" }, { to: "/projects", label: "Projects", end: true }, { to: "/quality", label: "Quality" }, { to: "/computer", label: "This computer" }, { to: "/settings", label: "Organization" },
 ];
 const projectNav = [
-  { to: "", label: "Overview", end: true }, { to: "discovery", label: "Discovery" }, { to: "graph", label: "Architecture" },
+  { to: "", label: "Overview", end: true }, { to: "discovery", label: "Discovery" }, { to: "graph", label: "Architecture" }, { to: "knowledge", label: "Rules and questions" },
   { to: "scenarios", label: "Scenarios" }, { to: "test-data", label: "Test data" }, { to: "runs", label: "Test runs" }, { to: "checks", label: "Checks" }, { to: "findings", label: "Findings" },
   { to: "repairs", label: "Repairs" }, { to: "reports", label: "Reports" }, { to: "connect", label: "Connections" }, { to: "settings", label: "Settings" },
 ];

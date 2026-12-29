@@ -12,6 +12,8 @@ const answers: Record<string, unknown> = {
   "/projects/p1/overview": { features_by_status: { observed: 4 }, features_without_scenarios: 1, scenarios_by_state: { approved: 6 }, open_findings_by_severity: { high: 1 }, confirmed_open_findings: 1, environments: [{ id: "e1", name: "Staging", state: "ready", state_detail: "" }], repositories: [], recent_commits: [] },
   "/projects/p1/trends": [{ run_id: "r1", finished_at: at, status: "completed", branch: null, commit_sha: null, executions: { passed: 5, failed: 1, flaky: 0, blocked: 0, total: 6 }, gate_passed: false }],
   "/projects/p1/findings": { items: [finding], next_cursor: null },
+  "/projects/p1/questions": { items: [{ id: "q1", project_id: "p1", rule_id: null, text: "May an order be free?", why: "Limits of discounts", options: ["Yes", "No"], status: "open", answer: "No", created_at: at }], next_cursor: null },
+  "/projects/p1/rules": { items: [{ id: "b1", kind: "statement", statement: "An order is never free.", provenance: "inferred", status: "proposed", confidence: "medium", source_refs: [{ kind: "agent", path: "README.md", line_start: 3, basis: "Discounts" }], conflicts: [], last_result: "not_tested", created_at: at }], next_cursor: null },
   "/projects/p1/environments": { items: [{ id: "e1", project_id: "p1", name: "Staging", base_url: "https://staging.example.com", application_id: null, allowed_hosts: ["staging.example.com"], allowed_apps: [], is_production: false, allow_destructive: false, allow_security_active: false, agent_id: null, openapi_url: null, state: "ready", state_detail: "", created_at: at }], next_cursor: null },
   "/projects/p1/checks": { share_dependencies: false, load: { profile: "smoke", requests: [{ method: "GET", path: "/", weight: 1 }], role: null, users: 5, seconds: 30, thresholds: { p95_ms: 500, error_rate: null, min_rps: null } }, checks: [
     { key: "load", name: "Load test", description: "Sends many requests to the application.", enabled: false, ready: true, reason: "" }, { key: "dependencies", name: "Vulnerable packages", description: "Compares package versions.", enabled: false, ready: false, reason: "Allow sending package names first." }] },
@@ -32,7 +34,7 @@ async function mock(page: Page) {
 }
 
 const screens: [string, string][] = [["/", "Acme"], ["/projects/p1", "Shop"], ["/projects/p1/findings", "Findings"], ["/projects/p1/graph", "Architecture"], ["/projects/p1/scenarios/new", "Write a scenario"], ["/sign-in", "Sign in"],
-  ["/projects/p1/checks", "Checks"], ["/projects/p1/connect", "Connections"], ["/projects/p1/test-data", "Test data"], ["/projects/p1/maintenance", "Maintenance"], ["/projects/p1/visual", "Visual baselines"], ["/projects/p1/reports/period", "Report for a period"], ["/quality", "Quality"], ["/test", "Test an app"], ["/computer", "This computer"], ["/settings/integrations", "Organization"]];
+  ["/projects/p1/checks", "Checks"], ["/projects/p1/knowledge", "Rules and questions"], ["/projects/p1/connect", "Connections"], ["/projects/p1/test-data", "Test data"], ["/projects/p1/maintenance", "Maintenance"], ["/projects/p1/visual", "Visual baselines"], ["/projects/p1/reports/period", "Report for a period"], ["/quality", "Quality"], ["/test", "Test an app"], ["/computer", "This computer"], ["/settings/integrations", "Organization"]];
 for (const scheme of ["light", "dark"] as const)
   for (const [path, title] of screens)
     test(`${path} in ${scheme}: loads, fits the screen, passes axe`, async ({ page }) => {

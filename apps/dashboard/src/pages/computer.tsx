@@ -10,7 +10,7 @@ import { pair } from "../lib/computer";
 import { bridge, type DesktopBridge, type DesktopState, useDesktop } from "../lib/desktop";
 
 /** What Claude Code may do in OmniQA. It can start tests, but not approve them, read secrets or manage people. */
-export const CLAUDE_MAY = ["projects:read", "projects:write", "environments:manage", "scenarios:write", "runs:execute"];
+export const CLAUDE_MAY = ["projects:read", "projects:write", "environments:manage", "scenarios:write", "runs:execute", "reports:read"];
 
 export function Computer() {
   const state = useDesktop();

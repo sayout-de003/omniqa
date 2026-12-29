@@ -1,6 +1,8 @@
 from datetime import datetime
 from typing import Any, Literal
 
+from omniqa_contracts.discovery import SourceRef
+from omniqa_contracts.enums import Confidence
 from omniqa_contracts.quality import RuleDefinition
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -13,6 +15,12 @@ class RuleCreate(BaseModel):
     definition: RuleDefinition
     statement: str = Field("", max_length=2000, description="One plain sentence. Written from the definition when empty")
     feature_id: str | None = None
+
+
+class RuleProposal(RuleCreate):
+    basis: str = Field(min_length=3, max_length=2000, description="Where it was read, or why it should hold")
+    confidence: Confidence = Confidence.MEDIUM
+    source_refs: list[SourceRef] = Field([], max_length=10, description="Lines of code or of a document that say so")
 
 
 class RulePatch(BaseModel):

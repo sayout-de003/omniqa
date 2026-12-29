@@ -3,7 +3,7 @@
 The producer (service.py) asks "did a check fail, and fail again?". This module asks "could that be our own mistake, or be
 right?". It reads the stored results again and compares them with what a person said, with the rules and with the
 documentation. It can lower a classification or a confidence and never raises one. The outcome is in
-`finding.verification`: {verdict, checks: [{name, passed, detail}], run_id, before, opinion}. `passed` is None when a
+`finding.verification`: {verdict, checks: [{name, passed, detail}], run_id, before, opinion, reviews}. `passed` is None when a
 question could not be answered, which is said and never counted for or against the finding.
 """
 
@@ -608,6 +608,8 @@ def verify(db: Session, finding: Finding, facts: RunFacts | None = None) -> None
     result = decide(finding, checks, run.id)
     if "opinion" in old and old.get("checks") == result["checks"]:
         result["opinion"] = old["opinion"]
+    if "reviews" in old:  # each names the run that it is about
+        result["reviews"] = old["reviews"]
     finding.verification = result
     db.flush()
 

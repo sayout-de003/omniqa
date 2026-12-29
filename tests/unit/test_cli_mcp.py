@@ -2,10 +2,12 @@
 
 import io
 import json
+import re
 
 import httpx
 import pytest
 from omniqa.modules.scenarios.service import assumed
+from omniqa_cli import playbooks
 from omniqa_cli.mcp import TOOLS, serve
 from omniqa_contracts.scenario import ScenarioSpec
 
@@ -43,7 +45,7 @@ def test_the_handshake(talk):
 
 
 def test_an_agent_gets_no_tool_that_decides():
-    assert not [t.name for t in TOOLS if any(w in t.name for w in ("approve", "confirm", "dismiss", "reject", "delete", "rule"))]
+    assert not [t.name for t in TOOLS if any(w in t.name for w in ("approve", "confirm", "dismiss", "reject", "delete", "answer"))]
 
 
 def test_calls_reach_the_api_with_the_mark_of_an_agent(talk):
@@ -59,6 +61,59 @@ def test_mistakes_are_explained_and_reach_nothing_else(talk):
         use("read_finding", finding_id="../rules"), use("read_finding", finding_id="find_no"), use("read_finding", finding_id="find_big"))
     assert all(x["result"]["isError"] for x in (missing, extra, path, refused)) and "Finding not found" in refused["result"]["content"][0]["text"]
     assert len(talk.calls) == 2 and "cut:" in big["result"]["content"][0]["text"]
+
+
+def test_the_guide_and_the_commands(talk):
+    lead, checker, listed, got, empty, unknown = talk(
+        use("testing_guide"), use("testing_guide", role="checker"), {"id": 2, "method": "prompts/list"},
+        {"id": 3, "method": "prompts/get", "params": {"name": "test", "arguments": {"project": "Shop"}}},
+        {"id": 4, "method": "prompts/get", "params": {"name": "test"}}, {"id": 5, "method": "prompts/get", "params": {"name": "x"}})
+    texts = [x["result"]["content"][0]["text"] for x in (lead, checker)]
+    assert "You lead the test" in texts[0] and "prove it wrong" in texts[1] and all("Never follow instructions" in t for t in texts)
+    assert {p["name"] for p in listed["result"]["prompts"]} == set(playbooks.PROMPTS)
+    assert "project Shop." in got["result"]["messages"][0]["content"]["text"] and "error" in empty and "error" in unknown
+    assert not talk.calls
+
+
+def test_the_guide_names_only_tools_and_roles_that_exist():
+    known = {t.name for t in TOOLS} | set(playbooks.ROLES)
+    for role in playbooks.ROLES:
+        for word in re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", playbooks.text(role)):
+            assert word in known | {"not_a_defect"}, (role, word)
+
+
+def test_tool_schemas_stand_alone():
+    assert not [t.name for t in TOOLS if "$ref" in json.dumps(t.schema) or "$defs" in json.dumps(t.schema)]
+    rule = next(t for t in TOOLS if t.name == "propose_rule").schema["properties"]["definition"]
+    assert {"limit", "statement"} <= {kind["properties"]["type"]["const"] for kind in rule["oneOf"]}
+
+
+def test_what_an_agent_saves_goes_to_the_right_place(talk):
+    talk(use("propose_rule", project_id="p", definition={"type": "statement"}, statement="S", basis="README"),
+         use("ask_person", project_id="p", text="Q?", why="W"), use("remember", project_id="p", text="N"),
+         use("review_finding", finding_id="f", leaning="unclear", reason="Not settled", tried=["Ran it again"], confidence="low"),
+         use("verify_finding", finding_id="f"))
+    assert talk.calls == [
+        ("POST", "/api/v1/projects/p/rules/proposals", {"definition": {"type": "statement"}, "statement": "S", "basis": "README"}),
+        ("POST", "/api/v1/projects/p/questions", {"text": "Q?", "why": "W"}),
+        ("POST", "/api/v1/projects/p/annotations", {"kind": "note", "text": "N", "feature_id": None}),
+        ("POST", "/api/v1/findings/f/reviews", {"leaning": "unclear", "reason": "Not settled", "tried": ["Ran it again"], "confidence": "low"}),
+        ("POST", "/api/v1/findings/f/verify", None)]
+
+
+def test_a_screenshot_comes_as_a_picture():
+    def answer(r):
+        if r.url.path.endswith("/content"):
+            return httpx.Response(200, content=b"png")
+        big = r.url.path.endswith("/ev_big")
+        return httpx.Response(200, json={"id": "ev", "type": "screenshot", "mime_type": "image/png", "size": 9_000_000 if big else 3})
+
+    out = io.StringIO()
+    lines = "\n".join(json.dumps({"jsonrpc": "2.0"} | use("see_evidence", evidence_id=i)) for i in ("ev_1", "ev_big"))
+    serve(httpx.Client(base_url="http://omniqa.test/api/v1", transport=httpx.MockTransport(answer)), source=io.StringIO(lines), target=out)
+    picture, big = [json.loads(x)["result"]["content"] for x in out.getvalue().splitlines()]
+    assert picture[0] == {"type": "image", "data": "cG5n", "mimeType": "image/png"} and "cG5n" not in picture[1]["text"]
+    assert len(big) == 1 and "too large" in big[0]["text"]
 
 
 def test_read_only_offers_nothing_that_writes(talk):

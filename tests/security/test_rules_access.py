@@ -5,6 +5,9 @@ from omniqa.db import models as m
 from sqlalchemy import select
 from test_identity_access import add_member
 
+QUESTION = {"text": "May an order be free?", "why": "The limit of the discount"}
+PROPOSAL = {"definition": {"type": "statement"}, "statement": "Orders are never free.", "basis": "README"}
+REVIEW = {"leaning": "unclear", "reason": "It did not fail again", "tried": ["Ran it again: it passed"], "confidence": "low"}
 LIMIT = {"type": "limit", "entity": "ticket", "field": "seats", "maximum": 8}
 
 
@@ -24,6 +27,7 @@ def filled(client, make_org):
     o.finding_note = client.post(base + "/annotations", json={"kind": "intended", "text": "b", "finding_id": o.finding}, headers=o.headers).json()["id"]
     facts = client.post(base + "/application-model/facts", json={"kind": "goal", "text": "Sell tickets"}, headers=o.headers).json()["facts"]
     o.fact = facts[0]["key"]
+    o.question = client.post(base + "/questions", json=QUESTION, headers=o.headers).json()["id"]
     return o
 
 
@@ -35,6 +39,10 @@ def calls(o, project_id=None):
         ("post", project + "/rules", {"definition": LIMIT | {"field": "rows"}}, "scenarios:write"),
         ("patch", rule, {"statement": "Changed."}, "scenarios:write"), ("post", rule + "/confirm", None, "scenarios:approve"),
         ("post", rule + "/reject", None, "scenarios:approve"), ("delete", rule, None, "scenarios:write"),
+        ("post", project + "/rules/proposals", PROPOSAL, "scenarios:write"),
+        ("get", project + "/questions", None, "projects:read"), ("post", project + "/questions", QUESTION | {"text": "Why?"}, "scenarios:write"),
+        ("post", f"/questions/{o.question}/answer", {"answer": "No", "rule": "Orders cost something."}, "scenarios:approve"),
+        ("post", f"/questions/{o.question}/skip", None, "scenarios:approve"), ("post", f"/findings/{o.finding}/reviews", REVIEW, "scenarios:write"),
         ("get", model, None, "projects:read"), ("patch", model, {"purpose": "x"}, "scenarios:write"),
         ("post", model + "/facts", {"kind": "role", "text": "x"}, "scenarios:write"), ("patch", f"{model}/facts/{o.fact}", {"text": "x"}, "scenarios:write"),
         ("delete", f"{model}/facts/{o.fact}", None, "scenarios:write"), ("get", notes, None, "projects:read"),

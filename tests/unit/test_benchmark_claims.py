@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "tests/acceptance"))
+import brain  # noqa: E402
 import scoring  # noqa: E402
 
 MANIFEST = {
@@ -144,3 +145,28 @@ def test_reports_can_be_written():
     text = scoring.to_markdown("sample, white_box", r, [])
     assert "Workflows tested | 0 of 1" in text and "Usage per confirmed defect" in text
     assert "False alarms | 0" in scoring.twin_to_markdown("sample", scoring.score_twin(MANIFEST, [], {}), [])
+
+
+def test_the_steps_of_a_run_with_claude():
+    right = claim("The total differs, tax is missing", "potential_bug")
+    wrong = claim("The page is slow", "potential_bug")
+    r = scoring.stage(MANIFEST, [right, wrong])
+    assert (r["detected"], r["seeded"], r["count"], r["precision"]) == (1, 3, 2, 0.5)
+    text = scoring.stages_to_markdown({"OmniQA alone": r}, False)
+    assert "| OmniQA alone | 1 of 3 | 2 | 50% |" in text and "1 of 3" not in scoring.stages_to_markdown({"OmniQA alone": r}, True)
+
+
+def test_the_checker_removes_only_what_it_holds_for_no_defect():
+    def finding(*leanings):
+        return {"verification": {"reviews": [{"leaning": x} for x in leanings]}}
+
+    found = [{"verification": {}}, finding("defect", "not_a_defect"), finding("not_a_defect", "defect"), finding("unclear")]
+    assert brain.kept(found) == [found[0], found[1], found[3]]
+
+
+def test_claude_gets_no_shell_and_no_way_to_the_answers():
+    argv = brain.command("t", Path("m.json"), source=True, model="", budget=5)
+    tools = argv[argv.index("--tools") + 1].split(",")
+    assert not {"Bash", "WebFetch", "WebSearch", "Write", "Edit"} & set(tools) and {"--restricted", "--strict-mcp-config", "--bare"} <= set(argv)
+    assert "seeded" not in brain.TASK and not any(x.endswith("approve") for x in brain.MAY)
+    assert brain.answer("")["is_error"] and brain.answer('noise\n{"is_error": false}') == {"is_error": False}
