@@ -13,7 +13,7 @@ from omniqa_contracts.scenario import Extract, ScenarioSpec, Step, WaitFor
 from ..knowledge_graph.capabilities import of_endpoint
 from ..knowledge_graph.paths import area, is_admin
 from .build import UNIQUE, check, no_5xx, request, slug, spec
-from .violations import cases, core, query_cases
+from .violations import cases, core, names_record, query_cases
 
 if TYPE_CHECKING:
     from .generators import Facts
@@ -95,7 +95,7 @@ class Doc:
         if kind == "object" or "properties" in s:
             need = set(s.get("required") or [])
             return {n: self.example(p, n, depth + 1, least) for n, p in (s.get("properties") or {}).items()
-                    if n in need or (not least and self.deref(p).get("type") in ("string", "integer", "number") and not self.deref(p).get("readOnly"))}
+                    if n in need or (not least and self._plain(n, p))}
         if kind == "array":
             return [self.example(s.get("items") or {}, name, depth + 1, least)] if s.get("minItems") else []
         if kind in ("integer", "number"):
@@ -106,6 +106,17 @@ class Doc:
         if kind == "boolean":
             return False
         return self._string(s, name)
+
+    def _plain(self, name: str, schema: Any) -> bool:
+        """An optional field that an example can fill. One that may be null is written as a choice (anyOf) or a list of types."""
+        s = self.deref(schema)
+        if s.get("readOnly"):
+            return False
+        if s.get("type") in ("string", "integer", "number"):
+            return True
+        kinds = s["type"] if isinstance(s.get("type"), list) else [self.deref(x).get("type") for k in ("anyOf", "oneOf") for x in s.get(k) or []]
+        # An optional id names a record that does not exist.
+        return next((k for k in kinds if k != "null"), None) in ("string", "integer", "number") and not names_record(name)
 
     @staticmethod
     def _string(s: dict[str, Any], name: str) -> str:
@@ -347,7 +358,11 @@ def _lifecycle(create: Op, ops: dict[str, Op], f: "Facts", ordinary: list[str]) 
                     "http_status", "The record is created", severity=S.HIGH, one_of=codes or [200, 201]), json_body=sent, auth_role=role),
                 Step(title="Keep its id", do=Extract(var="id", source="json", expression=id_field))]
 
-    full, made = create_with(body), create_with(create.doc.least(create.body))
+    full = create_with(body)
+    # Here the record is only needed. Whether it can be created is the question of other scenarios.
+    small = create.doc.least(create.body)
+    made = [request("POST", create.url, "Create a record", check("http_status", "The record is created", severity=S.LOW, op="lt", number=400),
+                    json_body=small, otherwise=body if body != small else None, auth_role=role).model_copy(update={"setup": True}), full[1]]
     delete = ops.get(f"DELETE {item}")
     clean = [request("DELETE", url, "Remove the record", auth_role=role)] if delete else []
     returned = set(create.doc.inline(ops[f"GET {item}"].ok()[1] or {}).get("properties") or {})

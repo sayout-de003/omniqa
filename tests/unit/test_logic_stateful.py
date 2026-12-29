@@ -12,6 +12,7 @@ from omniqa_contracts.discovery import DiscoveryBundle
 from omniqa_contracts.enums import Autonomy
 from omniqa_contracts.protocol import ExecuteScenarioInput
 from omniqa_contracts.quality import ApiAction, StatefulInput
+from omniqa_contracts.scenario import ScenarioSpec
 from omniqa_worker.api_engine import ApiRunner
 from omniqa_worker.errors import DeadlineExceeded, JobCancelled, PolicyBlocked
 from omniqa_worker.logic import handler
@@ -211,3 +212,18 @@ def test_an_application_that_is_down_is_not_a_violation():
         with pytest.raises(handler.EnvironmentFailure):
             handler.run(ctx)
         assert ctx.uploads == []
+
+
+def test_a_record_that_is_only_needed_gets_a_second_body():
+    small, full = {"name": "Box"}, {"name": "Box", "sku": "{{unique}}", "price": 2, "stock": 3}
+
+    def spec(otherwise):
+        return ScenarioSpec.model_validate({"key": "k", "title": "T", "category": "functional", "adapter": "api", "user_role": "ann", "mutates_state": True, "steps": [
+            {"title": "Create", "setup": True, "do": {"action": "http_request", "method": "POST", "url": "/products", "auth_role": "ann", "json_body": small,
+                                                      "otherwise": otherwise},
+             "assertions": [{"kind": "http_status", "op": "lt", "number": 400}]}]})
+
+    with lab(Warehouse()) as place:
+        assert execute(place, spec(full)).status == "passed"
+        assert execute(place, spec(None)).status == "blocked"
+        assert execute(place, spec({"name": ""})).status == "blocked"

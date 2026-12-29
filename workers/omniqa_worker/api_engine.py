@@ -15,12 +15,16 @@ from omniqa_contracts.scenario import (
 
 from .common import route_of
 from .errors import TestDefect
-from .http_client import Auth
+from .http_client import Auth, signed_out
 from .runtime import JobContext
 from .scenario_runner import ScenarioRunner, Verdict, regex_found, unsupported_check, unsupported_step
 
 
 class ApiRunner(ScenarioRunner):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.replaced: list[dict] = []  # log entries of a first try that a second body made up for
+
     def perform(self, action) -> None:
         if isinstance(action, HttpRequest):
             self.responses = self._send(action, action.auth_role or self.role)
@@ -55,6 +59,21 @@ class ApiRunner(ScenarioRunner):
         return self.login.auth(role) if role else self.guest if self.guest is not None else Auth()
 
     def _send(self, action: HttpRequest, role: str | None):
+        before = len(self.http.log)
+        results = self._send_once(action, role)
+        if action.otherwise is None or action.repeat > 1 or results[-1].status < 400 or signed_out(results[-1]):
+            return results
+        second = self._send_once(action.model_copy(update={"json_body": action.otherwise, "otherwise": None}), role)
+        if second[-1].status >= 400:
+            return results
+        # The record exists now. The checks of this scenario are about something else than the first try.
+        self.replaced += self.http.log[before:-len(second)]
+        return second
+
+    def server_errors(self):
+        return [x for x in super().server_errors() if not any(x is y for y in self.replaced)]
+
+    def _send_once(self, action: HttpRequest, role: str | None):
         if role is None and self.guest is not None:
             return self.http.send(action, self.guest)
         return self.send_as(action, role)

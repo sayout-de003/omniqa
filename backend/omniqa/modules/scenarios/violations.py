@@ -11,6 +11,12 @@ from omniqa_contracts.enums import Severity as S
 MAX_DEPTH = 3
 _REFERENCE = re.compile(r"(^|[_.])ids?$|[a-z]Ids?$")  # names another record, which has to exist whatever the limit is
 LONG = 100_000
+
+
+def names_record(name: str) -> bool:
+    return bool(_REFERENCE.search(name))
+
+
 _WRONG = {"string": 12345, "integer": "not a number", "number": "not a number", "boolean": "not a boolean", "array": "not a list",
           "object": "not an object"}
 _FORMATS = {"email": "not-an-email", "date": "2027-13-45", "date-time": "yesterday", "uuid": "not-a-uuid", "uri": "not a link"}

@@ -263,6 +263,13 @@ class Maker:
             return full
         return {k: v for k, v in full.items() if k in small or re.search(r"(^|_)(name|title|subject|label)$", field_name(k))}
 
+    def _fuller(self, op: Op, body: dict[str, Any], values: dict[str, Any] | None) -> dict[str, Any] | None:
+        """The same record with its other plain fields. An application may crash without one that it calls optional."""
+        full, given = op.doc.example(op.body), {field_name(k) for k in values or {}}
+        refs = self.api.references(op.doc.inline(op.body))
+        more = {k: v.replace(UNIQUE, f"{UNIQUE}-{self.count}") if isinstance(v, str) else v for k, v in full.items() if k not in body and k not in refs and field_name(k) not in given} if isinstance(full, dict) else {}
+        return {**more, **body} if more else None
+
     def _fill(self, schema: Any, value: Any, op: Op, parents: list[Made], values: dict[str, Any], tag: str) -> Any:
         s = core(schema)[0]
         if s.get("type") == "array" or isinstance(value, list):
@@ -328,7 +335,8 @@ class Maker:
             url = re.sub(r"\{[^}]+\}", holder.id, r.create.url)
         else:
             url = r.create.url
-        self.ready(request("POST", url, f"Create a {r.entity.replace('_', ' ')}", json_body=body, auth_role=role))
+        self.ready(request("POST", url, f"Create a {r.entity.replace('_', ' ')}", json_body=body, auth_role=role,
+                           otherwise=self._fuller(r.create, body, values)))
         self.add(self.note(made.var, r.id_path, "Keep its id"))
         if r.delete and self.api.may_delete:
             self.cleanup.insert(0, request("DELETE", made.url(r.delete), f"Remove the {r.entity.replace('_', ' ')}", auth_role=self.api.role(r.delete) or role))

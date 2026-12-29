@@ -136,6 +136,8 @@ class HttpRequest(Strict):
     headers: dict[str, str] = {}
     query: dict[str, str] = {}
     json_body: Any | None = None
+    otherwise: Any | None = Field(None, description="API scenarios only, for a record that a test merely needs: the JSON body to send when "
+                                  "the first one is refused or crashes the server. That crash is still recorded")
     form_body: dict[str, str] | None = None
     raw_body: str | None = None
     auth_role: str | None = Field(None, description="Role whose token/cookies to attach; None = anonymous")

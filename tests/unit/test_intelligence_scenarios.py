@@ -157,3 +157,13 @@ def test_a_record_that_is_only_needed_has_the_required_fields_only():
     assert set(found["api./notes.create_read"].steps[0].do.json_body) == {"title", "amount"}
     assert set(found["api./notes.delete"].steps[0].do.json_body) == {"title"}
     assert set(found["api.POST /notes.required_only"].steps[0].do.json_body) == {"title"}
+
+
+def test_an_example_fills_optional_fields_that_may_be_null():
+    def maybe(kind):
+        return {"anyOf": [{"type": kind}, {"type": "null"}]}
+
+    doc = Doc({"openapi": "3.1.0", "paths": {}})
+    schema = {"type": "object", "required": ["name"], "properties": {
+        "name": {"type": "string"}, "price": maybe("integer"), "note": {"type": ["string", "null"]}, "owner_id": maybe("integer"), "tags": maybe("array")}}
+    assert set(doc.example(schema)) == {"name", "price", "note"} and set(doc.least(schema)) == {"name"}

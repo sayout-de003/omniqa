@@ -215,7 +215,10 @@ def collect_coverage(ids: dict[str, str], run_id: str) -> dict:
             m.ScenarioExecution.run_id == run_id, m.ScenarioExecution.status.in_(("passed", "failed")))).all()
         stateful = db.scalars(select(m.TestJob.result).where(
             m.TestJob.run_id == run_id, m.TestJob.operation == "logic.stateful")).all()
-    return {"rules": rules, "executions": [scoring.execution_lines(x) for x in results],
+        blocked = [f"{key}: {(result or {}).get('summary', '')}"[:400] for key, result in db.execute(
+            select(m.Scenario.key, m.ScenarioExecution.result).join(m.Scenario, m.Scenario.id == m.ScenarioExecution.scenario_id).where(
+                m.ScenarioExecution.run_id == run_id, m.ScenarioExecution.status == "blocked").order_by(m.Scenario.key))]
+    return {"rules": rules, "blocked": blocked, "executions": [scoring.execution_lines(x) for x in results],
             "transitions_seen": [t for x in stateful for t in ((x or {}).get("output") or {}).get("transitions_seen", [])]}
 
 
