@@ -1,7 +1,7 @@
 name: Desktop app
 on:
   push:
-    paths: ["apps/desktop/**", "apps/cli/omniqa_cli/**", "packages/contracts/**", "infrastructure/online.py", ".github/workflows/desktop-app.yml"]
+    paths: ["apps/desktop/**", "apps/cli/omniqa_cli/**", "packages/contracts/**", "workers/omniqa_worker/**", "infrastructure/online.py", ".github/workflows/desktop-app.yml"]
   workflow_dispatch:
     inputs:
       server:
