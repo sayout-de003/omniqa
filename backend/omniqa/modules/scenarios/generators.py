@@ -55,6 +55,9 @@ class SourceRoute:
     auth: list[str]
 
 
+_GREETING = re.compile(r"(?i)(welcome|hello|hi|hey|good (morning|afternoon|evening)|hallo|willkommen|guten tag|bonjour|hola|namaste)\b.*\w")
+
+
 @dataclass
 class Facts:
     bundle: DiscoveryBundle
@@ -91,10 +94,14 @@ class Facts:
             return any(name.lower() in (o.heading + o.text_excerpt).lower() or any(name == c.name for c in o.controls)
                        for o in self.pages if o.route != page.route and GUEST in self.reached[o.route])
 
-        if page.heading and not elsewhere(page.heading):
+        states = [p for p in self.bundle.pages if p.route == page.route]
+        # On a detail page the heading names the record, and a greeting names the person. Neither says which page this is.
+        fixed = "{" not in page.route and len({p.heading for p in states}) == 1 and not _GREETING.match(page.heading)
+        if page.heading and fixed and not elsewhere(page.heading):
             return Target(role="heading", name=page.heading, description=f"heading “{page.heading}”")
         for c in page.controls:
-            if c.name and c.kind in ("button", "input", "select") and not _LOGOUT.search(c.name) and not elsewhere(c.name):
+            if c.name and c.kind in ("button", "input", "select") and not _LOGOUT.search(c.name) and not elsewhere(c.name) and all(
+                    any(c.name == x.name for x in p.controls) for p in states):  # every role sees it
                 return c.target
         return None
 

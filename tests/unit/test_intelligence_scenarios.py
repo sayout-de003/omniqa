@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from omniqa_contracts.discovery import PageState
 from omniqa_contracts.enums import Severity
 from omniqa_contracts.scenario import HttpRequest, Login, Target
 
@@ -167,3 +168,20 @@ def test_an_example_fills_optional_fields_that_may_be_null():
     schema = {"type": "object", "required": ["name"], "properties": {
         "name": {"type": "string"}, "price": maybe("integer"), "note": {"type": ["string", "null"]}, "owner_id": maybe("integer"), "tags": maybe("array")}}
     assert set(doc.example(schema)) == {"name", "price", "note"} and set(doc.least(schema)) == {"name"}
+
+
+def test_a_page_is_not_recognised_by_a_person_or_a_record():
+    def page(route, heading, role, *names):
+        return PageState(key=f"{route}-{role}", url=f"https://shop.example.com{route}", route=route, heading=heading, roles=[role], status=200,
+                         controls=[button(n) for n in names])
+
+    def marker(*pages):
+        facts = Facts(discovery(pages=list(pages)), [])
+        found = facts.marker(facts.pages[0])
+        return found and found.name
+
+    assert marker(page("/start", "Reports", "member")) == "Reports"
+    assert marker(page("/start", "Welcome, Ann Admin", "admin", "Add note")) == "Add note"
+    assert marker(page("/gadgets/{id}", "Projector", "member", "Edit gadget")) == "Edit gadget"
+    assert marker(page("/start", "Ann", "admin", "Add user", "Add note"), page("/start", "Ben", "member", "Add note")) == "Add note"
+    assert marker(page("/start", "Hello Ann", "admin")) is None
