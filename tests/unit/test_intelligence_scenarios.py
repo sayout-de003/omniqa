@@ -132,7 +132,7 @@ def test_the_access_of_an_existing_account_is_left_alone(fields, tested):
     role = field("role", kind="select", input_type=None, options=["staff", "manager"], attributes={"selected": "manager"})
     page = PageState(key="u", url="https://shop.example.com/admin/users", route="/admin/users", roles=["admin"], status=200,
                      forms=[form("access", "create", [role, *fields])])
-    keys = {s.key for s in generate(Facts(discovery(pages=[page])))}
+    keys = {s.key for s in generate(discovery(pages=[page]))}
     assert any(k.startswith("form./admin/users") for k in keys) is tested
 
 

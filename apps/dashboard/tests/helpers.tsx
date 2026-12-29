@@ -22,11 +22,12 @@ export const project = { id: "p1", workspace_id: "ws", name: "Shop", description
 export function open(at: string, table: Record<string, Reply | ((c: Call) => Reply)> = {}) {
   const calls: Call[] = [];
   const all: typeof table = { "GET /auth/me": { body: me }, "GET /projects/p1": { body: project }, ...table };
+  const nothingLive = { body: { jobs: [], job_id: null, number: 0, frame: null, held: null } };
   vi.stubGlobal("fetch", vi.fn(async (input: string, init: RequestInit = {}) => {
     const path = input.replace("/api/v1", "");
     const call = { method: init.method ?? "GET", path, headers: new Headers(init.headers), body: typeof init.body === "string" ? JSON.parse(init.body) : undefined };
     calls.push(call);
-    const found = all[`${call.method} ${path.split("?")[0]}`] ?? { body: page() };
+    const found = all[`${call.method} ${path.split("?")[0]}`] ?? (/^\/test-runs\/[^/]+\/live$/.test(path.split("?")[0]!) ? nothingLive : { body: page() });
     const r = typeof found === "function" ? found(call) : found;
     return r.response ?? new Response(r.status === 204 ? null : JSON.stringify(r.body ?? {}), { status: r.status ?? 200, headers: { "Content-Type": "application/json" } });
   }));

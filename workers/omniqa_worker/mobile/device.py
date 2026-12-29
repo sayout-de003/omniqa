@@ -19,6 +19,7 @@ from .screen import SPRINGBOARD, read_android, read_ios
 LAUNCH_SECONDS = 25.0
 POLL = 0.4
 VIDEO_SECONDS = 180  # one recording of Android's screenrecord; longer ones would need ffmpeg to join the parts
+REPORT_SECONDS = 4.0
 MAX_LOG_LINES = 20_000
 _ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 _KEYS = {"enter": 66, "back": 4, "tab": 61, "backspace": 67, "delete": 112, "escape": 111, "space": 62, "arrowup": 19,
@@ -347,8 +348,19 @@ class Device:
 
     def crash(self, ended: bool = True) -> str | None:
         """What went wrong, or None. `ended`: also notice an app that is gone without a report."""
-        if self._report:
-            return self._report
+        if report := self._report or self._reported():
+            return report
+        if not (ended and self.expected == "front" and self.state() <= 1):
+            return None
+        # The app is gone, but the device can still be writing down why.
+        until = time.monotonic() + REPORT_SECONDS
+        while time.monotonic() < until:
+            time.sleep(0.5)
+            if report := self._reported():
+                return report
+        return f"{self.app} closed without a crash report"
+
+    def _reported(self) -> str | None:
         self._read_logs()
         # A few lines back, because a report can arrive in two parts.
         lines, self._scanned = self.log[max(self._floor, self._scanned - 60):], len(self.log)
@@ -356,8 +368,6 @@ class Device:
             if report := (_android_crash if self.android else _ios_crash)(lines, app, self.executable):
                 self._report = report
                 return report
-        if ended and self.expected == "front" and self.state() <= 1:
-            return f"{self.app} closed without a crash report"
         return None
 
     def after_crash(self) -> None:

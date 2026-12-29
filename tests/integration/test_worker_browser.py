@@ -438,6 +438,7 @@ def test_a_person_watches_and_takes_over(lab):
             s.page.wait_for_timeout(50)
         frame = ctx.live._frame
         assert frame and frame.data and frame.control and frame.url.endswith("/login")
+        assert frame.mime_type == "image/jpeg"  # the screencast, not the single picture that stands in for it
 
         box = s.page.locator("input[type=email]").bounding_box()
         x, y = (box["x"] + 5) / s.viewport[0], (box["y"] + 5) / s.viewport[1]

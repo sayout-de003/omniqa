@@ -30,7 +30,7 @@ def talk():
     return go
 
 
-def use(name, **given):
+def use(name, /, **given):
     return {"id": 1, "method": "tools/call", "params": {"name": name, "arguments": given}}
 
 

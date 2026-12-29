@@ -290,14 +290,15 @@ async function selfTest() {
   const node = { ...env, ELECTRON_RUN_AS_NODE: "1" };
   await new Promise((resolve) => (window.webContents.isLoading() ? window.webContents.once("did-finish-load", resolve) : resolve()));
   const driver = await ran(process.execPath, [env.OMNIQA_DESKTOP_DRIVER], { env: node, input: '{"id": 1, "op": "none"}\n' });
+  const tester = await ran(AGENT, ["check-install"], { env });
   const checks = {
     agent: (await ran(AGENT, ["agent", "--help"], { env })).ok,
-    tester: (await ran(AGENT, ["check-install"], { env })).ok,
+    tester: tester.ok,
     driver: driver.text.includes('"id":1'),
     mobile: fs.existsSync(path.join(RESOURCES, "mobile", "node_modules", "appium", "index.js")),
     page: await window.webContents.executeJavaScript("typeof window.omniqaDesktop?.setServer === 'function' && document.querySelector('form') !== null"),
   };
-  fs.writeFileSync(SELF_TEST, JSON.stringify({ ...checks, driver_said: driver.text.slice(0, 500) }, null, 1));
+  fs.writeFileSync(SELF_TEST, JSON.stringify({ ...checks, driver_said: driver.text.slice(0, 500), tester_said: tester.text.slice(-1500) }, null, 1));
   app.exit(Object.values(checks).every(Boolean) ? 0 : 1);
 }
 

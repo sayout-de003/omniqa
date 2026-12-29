@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from .session import BrowserSession
 
 STILL_SECONDS = 1.0
+FIRST_SECONDS = 0.5  # a screencast that has sent nothing by then gets a single picture to begin with
 KEY = re.compile(r"((Control|Alt|Shift|Meta|ControlOrMeta)\+){0,3}([A-Za-z0-9]|[!-/:-@\[-`{-~]|[A-Z][A-Za-z]{1,14}|F\d{1,2})")
 
 # Text that only the test account's owner may read shows as dots, also in fields that are not password fields. Without a
@@ -34,6 +35,7 @@ class BrowserStage:
         self._cdp = None
         self._page = None
         self._still = 0.0
+        self._started = 0.0  # 0 = a picture has arrived
 
     # ---- pictures
     def refresh(self, watched: bool) -> None:
@@ -47,18 +49,22 @@ class BrowserStage:
         elif page is not self._page:
             self._stop()
             self._start(page)
+        elif self._started and time.monotonic() - self._started > FIRST_SECONDS:
+            self._started = 0.0
+            if data := self.s.capture():
+                self.s.ctx.live.show(data, *self.s.viewport, mime_type="image/png", url=page.url)
 
     def _start(self, page) -> None:
-        self._page = page
+        self._page, self._started = page, time.monotonic()
         try:
             self._cdp = page.context.new_cdp_session(page)
             self._cdp.on("Page.screencastFrame", self._on_frame)
-            self._cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 60, "maxWidth": 1280, "maxHeight": 1280,
-                                                    "everyNthFrame": 2})
+            self._cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 60, "maxWidth": 1280, "maxHeight": 1280})  # every frame: a still page has only one
         except PlaywrightError:
             self._cdp = None  # the page is going away; the next page gets its own session
 
     def _on_frame(self, e: dict) -> None:
+        self._started = 0.0
         width, height = self.s.viewport
         self.s.ctx.live.show(e["data"], width, height, url=self._page.url)
         try:
